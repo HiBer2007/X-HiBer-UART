@@ -31,6 +31,11 @@ target_include_directories(xhiber_uart PUBLIC
 )
 target_include_directories(xhiber_uart PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/bsp)
 target_link_libraries(xhiber_uart PUBLIC xhiber_base xhiber_base_os)
+# 若宿主工程提供 stm32cubemx 接口目标（STM32CubeMX 生成的工程），
+# 自动继承其包含路径与编译宏（FreeRTOS / CMSIS / HAL 头文件）。
+if(TARGET stm32cubemx)
+    target_link_libraries(xhiber_uart PRIVATE stm32cubemx)
+endif()
 
 set_target_properties(xhiber_uart PROPERTIES
     C_STANDARD 23
