@@ -31,4 +31,4 @@ target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_uart)
 
 ## 许可
 
-MIT，见 [LICENSE](LICENSE)。
+LGPL-3.0，见 [LICENSE](LICENSE)。
