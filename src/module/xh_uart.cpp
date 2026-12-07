@@ -72,7 +72,7 @@ PortImpl *AsPort(void *port)
 /** @brief 从发送环里取一段连续数据启动一次传输；传输中或没数据则什么都不做。 */
 void PumpTx(PortImpl *p)
 {
-  if ((p == nullptr) || !p->used || (p->kind != XH_UART_KIND_USART)) {
+  if ((p == nullptr) || !p->used) {
     return;
   }
   if (p->tx_busy || (p->tx_mem == nullptr)) {
@@ -91,8 +91,11 @@ void PumpTx(PortImpl *p)
   if (chunk > 0xFFFFu) {
     chunk = 0xFFFFu;
   }
-  const XH_Status st = XH_UART_BSP_UsartStartTx(
-      p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
+  const XH_Status st =
+      (p->kind == XH_UART_KIND_USART)
+          ? XH_UART_BSP_UsartStartTx(p->instance, p->tx_mem + p->tx_tail,
+                                     static_cast<uint16_t>(chunk), p->tx_mode)
+          : XH_UART_BSP_UsbCdcStartTx(p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk));
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
@@ -198,25 +201,27 @@ XH_Status UartRegister(const XH_UART_PortCfg *cfg, void **out)
     }
     port.tx_mode = eff_tx;
 
-    /* 发送环：DMA/IT 期间缓冲必须常驻，从专用 arena 分配 */
-    if (s_tx_arena_used + kDefaultTxSize <= kTxArenaBytes) {
-      port.tx_mem = &s_tx_arena[s_tx_arena_used];
-      port.tx_cap = kDefaultTxSize;
-      port.tx_head = 0u;
-      port.tx_tail = 0u;
-      port.tx_busy = false;
-      port.tx_chunk = 0u;
-      s_tx_arena_used = static_cast<uint16_t>(s_tx_arena_used + kDefaultTxSize);
     } else {
-      port.used = false;
-      return XH_STATUS_NO_MEM;
-    }
-  } else {
     const XH_Status st = XH_UART_BSP_UsbCdcStEnable(port.instance);
     if (st != XH_STATUS_OK) {
       port.used = false;
       return st;
     }
+  }
+
+  /* 发送环：异步通道（USART 的 DMA/IT、USB CDC 的 CDC_Transmit_FS）在传输期间
+     必须有一块常驻缓冲，不能直接引用调用者的栈缓冲。两种端口共用同一套环。 */
+  if (s_tx_arena_used + kDefaultTxSize <= kTxArenaBytes) {
+    port.tx_mem = &s_tx_arena[s_tx_arena_used];
+    port.tx_cap = kDefaultTxSize;
+    port.tx_head = 0u;
+    port.tx_tail = 0u;
+    port.tx_busy = false;
+    port.tx_chunk = 0u;
+    s_tx_arena_used = static_cast<uint16_t>(s_tx_arena_used + kDefaultTxSize);
+  } else {
+    port.used = false;
+    return XH_STATUS_NO_MEM;
   }
 
   ++s_port_count;
@@ -256,7 +261,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
-  if (p->kind == XH_UART_KIND_USART) {
+  {
     /* 先尽量塞进常驻发送环，再启动传输：异步通道不能直接引用调用者的缓冲 */
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint32_t accepted = 0u;
@@ -287,14 +292,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
     return accepted;
   }
 
-  const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
-  if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
-                                static_cast<uint16_t>(chunk)) != XH_STATUS_OK) {
-    p->stats.tx_dropped += chunk;
-    return 0u;
-  }
-  p->stats.tx_bytes += chunk;
-  return chunk;
+  
 }
 
 XH_Status UartFlush(void *port, uint32_t timeout_ms)
@@ -344,6 +342,24 @@ void UartOnRxData(void *instance, const uint8_t *data, uint32_t len)
       p.stats.rx_dropped += (len - written);
     }
     p.stats.rx_bytes += written;
+    return;
+  }
+}
+
+void UartUsbCdcOnTxComplete(void)
+{
+  if (!s_initialized) {
+    return;
+  }
+  for (uint32_t i = 0u; i < s_port_count; ++i) {
+    PortImpl &p = s_ports[i];
+    if (!p.used || (p.kind != XH_UART_KIND_USB_CDC_ST) || !p.tx_busy) {
+      continue;
+    }
+    p.tx_tail = (p.tx_tail + p.tx_chunk) % p.tx_cap;
+    p.tx_chunk = 0u;
+    p.tx_busy = false;
+    PumpTx(&p);
     return;
   }
 }
@@ -473,6 +489,7 @@ void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len) {
 }
 
 void XH_UART_OnTxComplete(void *instance) { XH::UART::Core::OnTxComplete(instance); }
+void XH_UART_UsbCdcOnTxComplete(void) { UartUsbCdcOnTxComplete(); }
 
 XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
 {

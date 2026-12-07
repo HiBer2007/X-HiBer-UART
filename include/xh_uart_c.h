@@ -88,6 +88,9 @@ void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len);
 /** @brief 发送完成回调入口（BSP 在 HAL_UART_TxCpltCallback 里调用）。 */
 void XH_UART_OnTxComplete(void *instance);
 
+/** @brief USB CDC 发送完成入口（CDC_TransmitCplt_FS 里调用）。 */
+void XH_UART_UsbCdcOnTxComplete(void);
+
 /**
  * @brief USB CDC 收到数据的入口（由 CDC_Receive_FS 调用）。
  *
