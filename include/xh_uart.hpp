@@ -25,6 +25,8 @@ class Core {
   static void Poll();
   /** @brief USB CDC 收到数据时由 usbd_cdc_if.c 调用。 */
   static void OnUsbCdcReceive(const uint8_t *data, uint32_t len);
+  /** @brief 发送完成时由 BSP 调用，推进常驻发送环。 */
+  static void OnTxComplete(void *instance);
 };
 
 /** @brief 一个逻辑端口（USART/UART 或 USB CDC）。 */

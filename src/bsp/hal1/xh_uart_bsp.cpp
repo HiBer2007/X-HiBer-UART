@@ -164,6 +164,12 @@ extern "C" void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t S
   RearmRx();
 }
 
+extern "C" void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart)
+{
+  /* 通知模块层：这段常驻缓冲已经发完，可以推进发送环了 */
+  XH_UART_OnTxComplete(huart);
+}
+
 extern "C" void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
 {
   if (static_cast<void *>(huart) != s_rx_owner) {
