@@ -148,6 +148,7 @@ XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len)
      传输根本没被挂起，但 TxState 永远停在 1 —— 之后所有 CDC_Transmit_FS 都返回
      USBD_BUSY，USB 发送永久死掉（实测 EP1 的 IN 完成回调一次都没触发过）。
      因此这里必须先确认设备已处于 CONFIGURED 状态，否则直接丢弃。 */
+  extern USBD_HandleTypeDef hUsbDeviceFS;
   if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED) {
     ++s_usb_tx_attempts;
     ++s_usb_tx_busy;
