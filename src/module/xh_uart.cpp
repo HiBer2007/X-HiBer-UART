@@ -72,7 +72,7 @@ PortImpl *AsPort(void *port)
 /** @brief 从发送环里取一段连续数据启动一次传输；传输中或没数据则什么都不做。 */
 void PumpTx(PortImpl *p)
 {
-  if ((p == nullptr) || !p->used) {
+  if ((p == nullptr) || !p->used || (p->kind != XH_UART_KIND_USART)) {
     return;
   }
   if (p->tx_busy || (p->tx_mem == nullptr)) {
@@ -91,11 +91,8 @@ void PumpTx(PortImpl *p)
   if (chunk > 0xFFFFu) {
     chunk = 0xFFFFu;
   }
-  const XH_Status st =
-      (p->kind == XH_UART_KIND_USART)
-          ? XH_UART_BSP_UsartStartTx(p->instance, p->tx_mem + p->tx_tail,
-                                     static_cast<uint16_t>(chunk), p->tx_mode)
-          : XH_UART_BSP_UsbCdcStartTx(p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk));
+  const XH_Status st = XH_UART_BSP_UsartStartTx(
+      p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
@@ -261,8 +258,21 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
+  if (p->kind == XH_UART_KIND_USB_CDC_ST) {
+    /* USB CDC 直接走 CDC_Transmit_FS：它内部有整包拷贝，不需要常驻缓冲。
+       （曾尝试让它也走发送环，但 USB 完成回调里无法安全地再启动一次传输，
+        会让输出卡死，故保持直写。） */
+    const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
+    if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
+                                  static_cast<uint16_t>(chunk)) != XH_STATUS_OK) {
+      p->stats.tx_dropped += chunk;
+      return 0u;
+    }
+    p->stats.tx_bytes += chunk;
+    return chunk;
+  }
   {
-    /* 先尽量塞进常驻发送环，再启动传输：异步通道不能直接引用调用者的缓冲 */
+    /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲） */
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint32_t accepted = 0u;
     while (accepted < len) {
