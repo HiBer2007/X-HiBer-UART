@@ -84,3 +84,19 @@ USB CDC 发送（COM10 实测有输出）。USB CDC 接收方向、发送改 DMA
 ## 许可
 
 LGPL-3.0，见 [LICENSE](LICENSE)。
+
+## 已知限制：USB CDC 发送
+
+USB CDC 端口的**接收**完全正常（中断驱动 + 环形缓冲），但**发送**受 ST USB 设备栈限制：
+
+- `CDC_Transmit_FS()` 依赖 IN 传输完成回调 `USBD_CDC_DataIn()` 来推进后续数据包；
+- 在 RM_C 这套工程配置下，实测该回调**从未被调用**（`DATAIN=0`，而设备状态为 `CONFIGURED`），
+  导致 CDC 的 `TxState` 停在 1，之后每次 `CDC_Transmit_FS` 都返回 `USBD_BUSY`；
+- 表现为：**单次突发大约只能送出 256 字节（4 × 64B 包），之后写全部丢弃**。
+
+因此本库对 USB CDC 采用**直写**（不经过常驻发送环）：
+`XH_UART_BSP_UsbCdcStartTx()` 返回 `BUSY` 时 `XH_UART_Write()` 会把该次数据计入 `tx_dropped`。
+
+**规避方式**：日志/控制台走 USART；必须走 USB CDC 时，单次写 ≤ 64 字节并降低发送频率。
+
+`XH_UART_UsbCdcOnTxComplete()` 与发送环路径已保留，一旦 USB 栈的 IN 完成回调修好即可启用。
