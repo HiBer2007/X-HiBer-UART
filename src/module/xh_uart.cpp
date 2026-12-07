@@ -363,9 +363,11 @@ void UartOnTxComplete(void *instance)
       continue;
     }
     p.tx_tail = (p.tx_tail + p.tx_chunk) % p.tx_cap;
-    p.tx_busy = false;
     p.tx_chunk = 0u;
-    PumpTx(&p); /* 立刻续发下一段，不等下一次 Poll */
+    p.tx_busy = false;
+    /* 中断里**不能**调 PumpTx：线程侧的 UartWrite/Poll 也会调它，
+       两者并发会同时写 tx_busy/tx_chunk 导致重复启动或状态错乱。
+       下一段交给线程里的 UartPoll() 推进。 */
     return;
   }
 }
