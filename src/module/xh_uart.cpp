@@ -75,44 +75,29 @@ void PumpTx(PortImpl *p)
   if ((p == nullptr) || !p->used || (p->kind != XH_UART_KIND_USART)) {
     return;
   }
-  if (p->tx_mem == nullptr) {
+  if (p->tx_busy || (p->tx_mem == nullptr)) {
     return;
   }
-  /* PumpTx 会同时被线程（Write/Poll）和中断（TxCplt）调用，
-     「判断空闲 → 置忙 → 记长度」必须是原子的，否则会重复启动同一段数据。
-     启动传输本身放在临界区外，避免在关中断期间做 HAL 调用。 */
-  uint32_t chunk = 0u;
-  const uint32_t token = XH_OS_CriticalEnter();
-  if (!p->tx_busy && (p->tx_head != p->tx_tail)) {
-    /* 只取从 tail 到环尾的连续段，保证交给 DMA 的缓冲是一段连续内存 */
-    chunk = (p->tx_head > p->tx_tail) ? (p->tx_head - p->tx_tail)
-                                      : (p->tx_cap - p->tx_tail);
-    if (chunk == 0u) {
-      p->tx_tail = 0u;
-      chunk = p->tx_head;
-    }
-    if (chunk > 0xFFFFu) {
-      chunk = 0xFFFFu;
-    }
-    if (chunk != 0u) {
-      p->tx_busy = true;
-      p->tx_chunk = chunk;
-    }
+  if (p->tx_head == p->tx_tail) {
+    return;
   }
-  XH_OS_CriticalExit(token);
-
+  /* 只取从 tail 到环尾的连续段，保证交给 DMA 的缓冲是一段连续内存 */
+  uint32_t chunk = (p->tx_head > p->tx_tail) ? (p->tx_head - p->tx_tail)
+                                             : (p->tx_cap - p->tx_tail);
   if (chunk == 0u) {
-    return;
+    p->tx_tail = 0u;
+    chunk = p->tx_head;
+  }
+  if (chunk > 0xFFFFu) {
+    chunk = 0xFFFFu;
   }
   const XH_Status st = XH_UART_BSP_UsartStartTx(
       p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
-  if (st != XH_STATUS_OK) {
-    /* 启动失败（HAL 忙）：回滚「忙」标记，数据留在环里等下一次重试 */
-    const uint32_t t2 = XH_OS_CriticalEnter();
-    p->tx_busy = false;
-    p->tx_chunk = 0u;
-    XH_OS_CriticalExit(t2);
+  if (st == XH_STATUS_OK) {
+    p->tx_busy = true;
+    p->tx_chunk = chunk;
   }
+  /* 失败（HAL 忙）就留在环里，下一次 Poll/Write 再试 */
 }
 
 /** @brief 取空闲容量的字节数。 */
