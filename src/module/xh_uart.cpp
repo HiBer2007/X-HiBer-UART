@@ -272,15 +272,9 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint32_t sent = 0u;
     while (sent < len) {
-      /* 关键：**绝不能**让单笔长度是 64 的整数倍。
-         ST 的 CDC 类在 USBD_CDC_DataIn 里有这段逻辑：
-             if (总长 > 0 && 总长 % maxpacket == 0) { 发 ZLP; }
-         即长度恰好是 64 的倍数时会补发一个零长包，而零长包的完成若不来，
-         TxState 就永远停在 1（实测成功率为 1.5%，正是这个原因）。
-         这里按 63 字节步进，天然避开该分支。 */
       uint32_t step = len - sent;
-      if (step > 63u) {
-        step = 63u;
+      if (step > 64u) {
+        step = 64u;
       }
       bool ok = false;
       for (uint32_t retry = 0u; retry < 200u; ++retry) {
