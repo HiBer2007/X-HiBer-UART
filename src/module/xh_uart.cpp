@@ -265,7 +265,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
        Log() 片段都丢掉。重试有上限，不会长期阻塞线程。 */
     const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
     bool sent = false;
-    for (uint32_t retry = 0u; retry < 400u; ++retry) {
+    for (uint32_t retry = 0u; retry < 4000u; ++retry) {
       if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
                                     static_cast<uint16_t>(chunk)) == XH_STATUS_OK) {
         sent = true;
