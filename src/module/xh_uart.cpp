@@ -38,7 +38,6 @@ struct PortImpl {
   volatile uint32_t tx_tail;
   volatile bool tx_busy;
   uint32_t tx_chunk;
-  uint32_t usb_inflight; /**< USB CDC：当前交给 USB 栈的字节数（无完成回调，靠下次启动成功来确认已发完） */
 };
 
 PortImpl s_ports[kMaxPorts];
@@ -101,43 +100,6 @@ void PumpTx(PortImpl *p)
   /* 失败（HAL 忙）就留在环里，下一次 Poll/Write 再试 */
 }
 
-/**
- * @brief 推进 USB CDC 的发送环。
- *
- * 本工程的 USB 栈不调用 CDC_TransmitCplt_FS，因此不能用"完成回调推进环尾"。
- * 这里利用 CDC_Transmit_FS 的语义：上一包未发完时它返回 USBD_BUSY。
- * 于是每次尝试都从「tail + inflight」处起发：
- *   - 返回 OK  ⇒ 上一包已发完，可以把 tail 推到新段起点；
- *   - 返回 BUSY ⇒ 上一包还在发，什么都不动。
- * 不需要任何完成回调，也不会覆盖 USB 栈正在使用的缓冲。
- */
-void PumpUsbTx(PortImpl *p)
-{
-  if ((p == nullptr) || !p->used || (p->kind != XH_UART_KIND_USB_CDC_ST)) {
-    return;
-  }
-  if (p->tx_mem == nullptr) {
-    return;
-  }
-  const uint32_t pending_start = (p->tx_tail + p->usb_inflight) % p->tx_cap;
-  if (pending_start == p->tx_head) {
-    return; /* 没有待发数据 */
-  }
-  uint32_t chunk = (p->tx_head > pending_start) ? (p->tx_head - pending_start)
-                                                : (p->tx_cap - pending_start);
-  if (chunk == 0u) {
-    chunk = p->tx_head;
-  }
-  if (chunk > 0xFFFFu) {
-    chunk = 0xFFFFu;
-  }
-  if (XH_UART_BSP_UsbCdcStartTx(p->tx_mem + pending_start,
-                                static_cast<uint16_t>(chunk)) != XH_STATUS_OK) {
-    return; /* 上一包还在发，下次再试 */
-  }
-  p->tx_tail = pending_start; /* 上一包确认已发完 */
-  p->usb_inflight = chunk;
-}
 /** @brief 取空闲容量的字节数。 */
 uint32_t TxFree(const PortImpl *p)
 {
@@ -296,8 +258,21 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
+  if (p->kind == XH_UART_KIND_USB_CDC_ST) {
+    /* USB CDC 直接走 CDC_Transmit_FS：它内部有整包拷贝，不需要常驻缓冲。
+       （曾尝试让它也走发送环，但 USB 完成回调里无法安全地再启动一次传输，
+        会让输出卡死，故保持直写。） */
+    const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
+    if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
+                                  static_cast<uint16_t>(chunk)) != XH_STATUS_OK) {
+      p->stats.tx_dropped += chunk;
+      return 0u;
+    }
+    p->stats.tx_bytes += chunk;
+    return chunk;
+  }
   {
-    /* 两种端口都先塞进常驻发送环：异步通道不能直接引用调用者的缓冲 */
+    /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲） */
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint32_t accepted = 0u;
     while (accepted < len) {
@@ -319,11 +294,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
       p->tx_head = (p->tx_head + n) % p->tx_cap;
       accepted += n;
     }
-    if (p->kind == XH_UART_KIND_USB_CDC_ST) {
-      PumpUsbTx(p);
-    } else {
-      PumpTx(p);
-    }
+    PumpTx(p);
     if (accepted < len) {
       p->stats.tx_dropped += (len - accepted);
     }
@@ -363,7 +334,6 @@ void UartPoll(void)
   }
   for (uint32_t i = 0u; i < s_port_count; ++i) {
     PumpTx(&s_ports[i]);
-    PumpUsbTx(&s_ports[i]);
   }
 }
 
