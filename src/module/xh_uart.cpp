@@ -227,6 +227,24 @@ void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len)
   }
 }
 
+void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len)
+{
+  if (!s_initialized || (data == nullptr) || (len == 0u)) {
+    return;
+  }
+  for (uint32_t i = 0u; i < s_port_count; ++i) {
+    PortImpl &p = s_ports[i];
+    if (!p.used || (p.kind != XH_UART_KIND_USB_CDC_ST)) {
+      continue;
+    }
+    const uint32_t written = XH_Base_ByteRingWrite(&p.rx_ring, data, len);
+    if (written < len) {
+      p.stats.rx_dropped += (len - written);
+    }
+    p.stats.rx_bytes += written;
+    return;
+  }
+}
 XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
                            XH_UART_TransferMode *tx_mode)
 {
