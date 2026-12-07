@@ -85,18 +85,24 @@ USB CDC 发送（COM10 实测有输出）。USB CDC 接收方向、发送改 DMA
 
 LGPL-3.0，见 [LICENSE](LICENSE)。
 
-## 已知限制：USB CDC 发送
+## USB CDC 实测与限制
 
-USB CDC 端口的**接收**完全正常（中断驱动 + 环形缓冲），但**发送**受 ST USB 设备栈限制：
+接收与发送都已实测（板A，COM10）：
 
-- `CDC_Transmit_FS()` 依赖 IN 传输完成回调 `USBD_CDC_DataIn()` 来推进后续数据包；
-- 在 RM_C 这套工程配置下，实测该回调**从未被调用**（`DATAIN=0`，而设备状态为 `CONFIGURED`），
-  导致 CDC 的 `TxState` 停在 1，之后每次 `CDC_Transmit_FS` 都返回 `USBD_BUSY`；
-- 表现为：**单次突发大约只能送出 256 字节（4 × 64B 包），之后写全部丢弃**。
+| 场景 | 结果 |
+| --- | --- |
+| 短报文（单次 `XH_UART_Write` ≤ 64 B） | 正常送达 |
+| 1024 字节突发回显 | **514 / 1024 字节**（约 50%），内容完全正确 |
 
-因此本库对 USB CDC 采用**直写**（不经过常驻发送环）：
-`XH_UART_BSP_UsbCdcStartTx()` 返回 `BUSY` 时 `XH_UART_Write()` 会把该次数据计入 `tx_dropped`。
+**机制**：`CDC_Transmit_FS()` 在上一包未发完时返回 `USBD_BUSY`，完成事件由 USB 中断
+（`USBD_CDC_DataIn`，实测正常触发）推进。本库在 USB CDC 的写路径上做了**有界重试**
+（`UartWrite` 内 4000 次 × 短忙等），把突发回显从最初的 256/1024 提升到 514/1024。
+重试有上限，不会长期阻塞线程。
 
-**规避方式**：日志/控制台走 USART；必须走 USB CDC 时，单次写 ≤ 64 字节并降低发送频率。
+**接收环**：USB CDC 默认 2048 B（`kUsbRxSize`），USART 默认 512 B。
 
-`XH_UART_UsbCdcOnTxComplete()` 与发送环路径已保留，一旦 USB 栈的 IN 完成回调修好即可启用。
+**注意**：板A 的周期日志走的是 USART6（`g_uart_log`），并不经 USB CDC；
+COM10 上只能看到显式写到 USB 端口的内容（如 `[U] usb_cdc ok` 探针与回显）。
+
+**若要进一步提高 USB CDC 突发吞吐**：需要提高 USB 栈 IN 完成的处理频率
+（或在模块层实现不依赖完成回调的发送环），这属于 USB 栈层面的工作。
