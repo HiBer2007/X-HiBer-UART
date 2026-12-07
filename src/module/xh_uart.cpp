@@ -117,7 +117,7 @@ uint32_t TxFree(const PortImpl *p)
 
 }  // namespace
 
-const char *XH_UART_Version(void)
+const char *XH_UART_v1_Version(void)
 {
   return "0.1.0";
 }
@@ -231,7 +231,7 @@ XH_Status UartRegister(const XH_UART_PortCfg *cfg, void **out)
   return XH_STATUS_OK;
 }
 
-void *XH_UART_PortFind(const char *name)
+void *XH_UART_v1_PortFind(const char *name)
 {
   if ((name == nullptr) || !s_initialized) {
     return nullptr;
@@ -478,20 +478,20 @@ XH_Status Port::Stats(XH_UART_Stats *out) { return UartGetStats(handle_, out); }
 // ===========================================================================
 extern "C" {
 
-XH_Status XH_UART_Init(void) { return XH::UART::Core::Init(); }
-XH_Status XH_UART_Start(void) { return XH::UART::Core::Start(); }
-void XH_UART_Poll(void) { XH::UART::Core::Poll(); }
-void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len) {
+XH_Status XH_UART_v1_Init(void) { return XH::UART::Core::Init(); }
+XH_Status XH_UART_v1_Start(void) { return XH::UART::Core::Start(); }
+void XH_UART_v1_Poll(void) { XH::UART::Core::Poll(); }
+void XH_UART_v1_UsbCdcOnReceive(const uint8_t *data, uint32_t len) {
   XH::UART::Core::OnUsbCdcReceive(data, len);
 }
-void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len) {
+void XH_UART_v1_OnRxData(void *instance, const uint8_t *data, uint32_t len) {
   UartOnRxData(instance, data, len);
 }
 
-void XH_UART_OnTxComplete(void *instance) { XH::UART::Core::OnTxComplete(instance); }
-void XH_UART_UsbCdcOnTxComplete(void) { UartUsbCdcOnTxComplete(); }
+void XH_UART_v1_OnTxComplete(void *instance) { XH::UART::Core::OnTxComplete(instance); }
+void XH_UART_v1_UsbCdcOnTxComplete(void) { UartUsbCdcOnTxComplete(); }
 
-XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
+XH_Status XH_UART_v1_Register(const XH_UART_PortCfg *cfg, void **out)
 {
   XH::UART::Port port;
   const XH_Status st = XH::UART::Port::Register(cfg, &port);
@@ -501,24 +501,24 @@ XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
   return st;
 }
 
-uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms) {
+uint32_t XH_UART_v1_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms) {
   return XH::UART::Port(port).Read(data, len, timeout_ms);
 }
 
-uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms) {
+uint32_t XH_UART_v1_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms) {
   return XH::UART::Port(port).Write(data, len, timeout_ms);
 }
 
-XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms) {
+XH_Status XH_UART_v1_Flush(void *port, uint32_t timeout_ms) {
   return XH::UART::Port(port).Flush(timeout_ms);
 }
 
-XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
+XH_Status XH_UART_v1_GetModes(void *port, XH_UART_TransferMode *rx_mode,
                            XH_UART_TransferMode *tx_mode) {
   return XH::UART::Port(port).Modes(rx_mode, tx_mode);
 }
 
-XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out) {
+XH_Status XH_UART_v1_GetStats(void *port, XH_UART_Stats *out) {
   return XH::UART::Port(port).Stats(out);
 }
 

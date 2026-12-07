@@ -56,26 +56,26 @@ typedef struct XH_UART_Stats {
   uint32_t framing_errors;
 } XH_UART_Stats;
 
-XH_Status XH_UART_Init(void);
-XH_Status XH_UART_Start(void);
+XH_Status XH_UART_v1_Init(void);
+XH_Status XH_UART_v1_Start(void);
 
 /** @brief 注册一个端口（在 RTOS 启动前完成）。 */
-XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out);
+XH_Status XH_UART_v1_Register(const XH_UART_PortCfg *cfg, void **out);
 
 /** @brief 按名字查找端口。 */
-void *XH_UART_PortFind(const char *name);
+void *XH_UART_v1_PortFind(const char *name);
 
 /** @brief 读：返回实际读到的字节数；超时返回 0。 */
-uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms);
+uint32_t XH_UART_v1_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms);
 
 /** @brief 写：返回实际写入的字节数。 */
-uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms);
+uint32_t XH_UART_v1_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms);
 
 /** @brief 等待发送完成。 */
-XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms);
+XH_Status XH_UART_v1_Flush(void *port, uint32_t timeout_ms);
 
 /** @brief 无 RTOS 时的泵：只做软件侧处理，不含任何硬件轮询收发。 */
-void XH_UART_Poll(void);
+void XH_UART_v1_Poll(void);
 
 /**
  * @brief 底层收字节回调入口（ISR 或 DMA 完成回调里调用）。
@@ -83,28 +83,28 @@ void XH_UART_Poll(void);
  * 由 BSP 的 HAL 回调转进来：只做「写环形缓冲」，不做任何等待。
  * @param instance 与 PortCfg::instance 相同的句柄，用于定位端口
  */
-void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len);
+void XH_UART_v1_OnRxData(void *instance, const uint8_t *data, uint32_t len);
 
 /** @brief 发送完成回调入口（BSP 在 HAL_UART_TxCpltCallback 里调用）。 */
-void XH_UART_OnTxComplete(void *instance);
+void XH_UART_v1_OnTxComplete(void *instance);
 
 /** @brief USB CDC 发送完成入口（CDC_TransmitCplt_FS 里调用）。 */
-void XH_UART_UsbCdcOnTxComplete(void);
+void XH_UART_v1_UsbCdcOnTxComplete(void);
 
 /**
  * @brief USB CDC 收到数据的入口（由 CDC_Receive_FS 调用）。
  *
- * 与 XH_UART_OnRxData 等价，但按 kind 定位端口，调用方无需持有句柄。
+ * 与 XH_UART_v1_OnRxData 等价，但按 kind 定位端口，调用方无需持有句柄。
  */
-void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len);
+void XH_UART_v1_UsbCdcOnReceive(const uint8_t *data, uint32_t len);
 
 /** @brief 查询实际生效的传输方式（Init 后回填，便于上板确认）。 */
-XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
+XH_Status XH_UART_v1_GetModes(void *port, XH_UART_TransferMode *rx_mode,
                            XH_UART_TransferMode *tx_mode);
 
-XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out);
+XH_Status XH_UART_v1_GetStats(void *port, XH_UART_Stats *out);
 
-const char *XH_UART_Version(void);
+const char *XH_UART_v1_Version(void);
 
 #ifdef __cplusplus
 } /* extern "C" */
