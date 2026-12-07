@@ -178,12 +178,15 @@ uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t time
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
-  if (p->kind != XH_UART_KIND_USART) {
-    return 0u; /* USB CDC 后端待补齐 */
-  }
   const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
-  const XH_Status st = XH_UART_BSP_UsartStartTx(
-      p->instance, static_cast<const uint8_t *>(data), static_cast<uint16_t>(chunk));
+  XH_Status st;
+  if (p->kind == XH_UART_KIND_USART) {
+    st = XH_UART_BSP_UsartStartTx(p->instance, static_cast<const uint8_t *>(data),
+                                  static_cast<uint16_t>(chunk));
+  } else {
+    st = XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
+                                   static_cast<uint16_t>(chunk));
+  }
   if (st != XH_STATUS_OK) {
     p->stats.tx_dropped += chunk;
     return 0u;

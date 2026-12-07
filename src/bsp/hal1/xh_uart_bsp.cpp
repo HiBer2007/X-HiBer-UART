@@ -9,6 +9,7 @@
 #include "xh_uart_bsp.h"
 
 #include "main.h"
+#include "usbd_cdc_if.h"
 
 namespace {
 
@@ -100,8 +101,18 @@ void XH_UART_BSP_UsartIrq(void *huart)
 
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
 {
-  (void)usb_device;
-  return XH_STATUS_NOT_SUPPORT;
+  /* ST USB Device CDC 类由 CubeMX 生成（usbd_cdc_if.c），这里只确认句柄可用。
+     收发都通过 CDC_Transmit_FS / CDC_Receive_FS 桥接，不做任何轮询。 */
+  return (usb_device != nullptr) ? XH_STATUS_OK : XH_STATUS_PTR_NULL;
+}
+
+XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len)
+{
+  if ((data == nullptr) || (len == 0u)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  return (CDC_Transmit_FS(const_cast<uint8_t *>(data), len) == USBD_OK) ? XH_STATUS_OK
+                                                                      : XH_STATUS_BUSY;
 }
 
 /* ------------------------------------------------------------------------- */

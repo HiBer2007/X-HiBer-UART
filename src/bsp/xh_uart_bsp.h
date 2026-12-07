@@ -24,6 +24,9 @@ XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t le
 /** @brief 中断分发：把 UART/DMA 事件转给模块层。 */
 void XH_UART_BSP_UsartIrq(void *huart);
 
+/** @brief ST USB Device CDC 后端发送（不阻塞）。 */
+XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len);
+
 /** @brief ST USB Device CDC 后端：挂接接收/发送回调。 */
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device);
 
