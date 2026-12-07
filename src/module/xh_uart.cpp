@@ -277,14 +277,14 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
         step = 64u;
       }
       bool ok = false;
-      for (uint32_t retry = 0u; retry < 200u; ++retry) {
+      for (uint32_t retry = 0u; retry < 5u; ++retry) {
         if (XH_UART_BSP_UsbCdcStartTx(src + sent, static_cast<uint16_t>(step)) ==
             XH_STATUS_OK) {
           ok = true;
           break;
         }
-        for (volatile uint32_t spin = 0u; spin < 8u; ++spin) {
-        }
+        XH_OS_v1_Delay(1u); /* 一次 IN 传输是毫秒级，忙等微秒等于没等 */
+
       }
       if (!ok) {
         break;
