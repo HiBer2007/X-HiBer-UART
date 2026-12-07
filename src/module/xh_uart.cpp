@@ -359,7 +359,8 @@ void UartUsbCdcOnTxComplete(void)
     p.tx_tail = (p.tx_tail + p.tx_chunk) % p.tx_cap;
     p.tx_chunk = 0u;
     p.tx_busy = false;
-    PumpTx(&p);
+    /* 不在 USB 完成回调里再调 CDC_Transmit_FS（重入 USB 栈不安全），
+       下一段交给线程里的 UartPoll()。 */
     return;
   }
 }
