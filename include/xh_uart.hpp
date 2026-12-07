@@ -15,6 +15,8 @@
 
 namespace XH {
 namespace UART {
+/** @brief 当前默认 API 版本；将来加 v2 时把 inline 从 v1 换成 v2 即可切换默认版本。 */
+inline namespace v1 {
 
 /** @brief UART 子系统（初始化、启动、泵）。 */
 class Core {
@@ -59,6 +61,7 @@ class Port {
   void *handle_ = nullptr;
 };
 
+}  // namespace v1
 }  // namespace UART
 }  // namespace XH
 
