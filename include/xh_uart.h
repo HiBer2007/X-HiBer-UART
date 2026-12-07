@@ -1,5 +1,5 @@
 /**
- * @file    xh_uart_c.h
+ * @file    xh_uart.h
  * @brief   X-HiBer-UART 的 C ABI 接口。
  *
  * 把 USART/UART 与 USB CDC（ST USBD / USBX / XRUSB）统一成"端口"对象：

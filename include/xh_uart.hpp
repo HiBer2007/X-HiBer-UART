@@ -3,7 +3,7 @@
  * @brief   X-HiBer-UART 的权威接口（C++）。
  *
  * 这是**默认接口**：用户与其余 X-HiBer 库都直接用这里的类。
- * `xh_uart_c.h` 里的 C 函数是浅封装兼容层，转调这些类。
+ * `xh_uart.h` 里的 C 函数是浅封装兼容层，转调这些类。
  *
  * 统一视图：USART/UART 与 USB CDC 用同一套 `Port` 接口，差别只在注册时的 `kind`。
  * 约定：无虚函数、无异常、无 RTTI、无动态分配；端口句柄内嵌在对象里。
@@ -11,7 +11,7 @@
 #ifndef XH_UART_HPP
 #define XH_UART_HPP
 
-#include "xh_uart_c.h"
+#include "xh_uart.h"
 
 namespace XH {
 namespace UART {
