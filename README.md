@@ -26,7 +26,7 @@ RTOS 下轮询接收不可接受——任务随时被抢占，`while(!RXNE)` 或
 ```cmake
 set(XH_UART_LIB_TYPE "STATIC" CACHE STRING "" FORCE)   # STATIC | OBJECT
 set(XH_HAL_VERSION "1" CACHE STRING "" FORCE)          # 1 现役 / 2 预留
-add_subdirectory(submodules/X-HiBer-Base)
+add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-UART)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_uart)
 ```

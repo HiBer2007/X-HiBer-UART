@@ -9,7 +9,7 @@ git submodule add https://github.com/HiBer2007/X-HiBer-UART.git submodules/X-HiB
 ```
 
 ```cmake
-add_subdirectory(submodules/X-HiBer-Base)
+add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-UART)
 target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_uart)
 ```
