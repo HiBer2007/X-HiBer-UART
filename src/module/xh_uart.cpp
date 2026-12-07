@@ -131,8 +131,18 @@ XH_Status UartRegister(const XH_UART_PortCfg *cfg, void **out)
       port.used = false;
       return st;
     }
-    port.tx_mode = (cfg->tx_mode == XH_UART_MODE_POLLING) ? XH_UART_MODE_POLLING
-                                                          : XH_UART_MODE_IT;
+    /* 发送方式由 BSP 按 CubeMX 实际生成的 DMA 通道解析：AUTO 优先 DMA，
+       要 DMA 但没有 TX DMA 配置则明确报错，绝不静默降级到轮询。 */
+    XH_UART_TransferMode eff_tx = XH_UART_MODE_IT;
+    {
+      const XH_Status tx_st =
+          XH_UART_BSP_UsartResolveTx(port.instance, cfg->tx_mode, &eff_tx);
+      if (tx_st != XH_STATUS_OK) {
+        port.used = false;
+        return tx_st;
+      }
+    }
+    port.tx_mode = eff_tx;
   } else {
     const XH_Status st = XH_UART_BSP_UsbCdcStEnable(port.instance);
     if (st != XH_STATUS_OK) {
@@ -182,7 +192,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
   XH_Status st;
   if (p->kind == XH_UART_KIND_USART) {
     st = XH_UART_BSP_UsartStartTx(p->instance, static_cast<const uint8_t *>(data),
-                                  static_cast<uint16_t>(chunk));
+                                  static_cast<uint16_t>(chunk), p->tx_mode);
   } else {
     st = XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
                                    static_cast<uint16_t>(chunk));

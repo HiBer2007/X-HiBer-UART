@@ -79,16 +79,42 @@ XH_Status XH_UART_BSP_UsartStartRx(void *huart, XH_UART_TransferMode want,
   return XH_STATUS_OK;
 }
 
-XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len)
+XH_Status XH_UART_BSP_UsartResolveTx(void *huart, XH_UART_TransferMode want,
+                                     XH_UART_TransferMode *effective)
+{
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if (h == nullptr) {
+    return XH_STATUS_PTR_NULL;
+  }
+  if (want == XH_UART_MODE_POLLING) {
+    /* 轮询发送会阻塞调用线程，本层直接拒绝 */
+    return XH_STATUS_NOT_SUPPORT;
+  }
+  XH_UART_TransferMode eff = want;
+  if (want == XH_UART_MODE_AUTO) {
+    eff = (h->hdmatx != nullptr) ? XH_UART_MODE_DMA : XH_UART_MODE_IT;
+  } else if ((want == XH_UART_MODE_DMA) && (h->hdmatx == nullptr)) {
+    /* 用户要 DMA 但 CubeMX 没生成 TX DMA 配置：明确报错，不静默替换 */
+    return XH_STATUS_NOT_SUPPORT;
+  }
+  if (effective != nullptr) {
+    *effective = eff;
+  }
+  return XH_STATUS_OK;
+}
+
+XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len,
+                                   XH_UART_TransferMode mode)
 {
   auto *h = static_cast<UART_HandleTypeDef *>(huart);
   if ((h == nullptr) || (data == nullptr) || (len == 0u)) {
     return XH_STATUS_ARG_ERR;
   }
-  /* 发送走中断通道：不阻塞调用线程。完成后由 HAL_UART_TxCpltCallback 释放。 */
-  return (HAL_UART_Transmit_IT(h, const_cast<uint8_t *>(data), len) == HAL_OK)
-             ? XH_STATUS_OK
-             : XH_STATUS_BUSY;
+  /* 不阻塞调用线程：HAL 在发送期间返回 HAL_BUSY，模块层在 Poll 里重试。 */
+  const HAL_StatusTypeDef st = (mode == XH_UART_MODE_DMA)
+                                   ? HAL_UART_Transmit_DMA(h, const_cast<uint8_t *>(data), len)
+                                   : HAL_UART_Transmit_IT(h, const_cast<uint8_t *>(data), len);
+  return (st == HAL_OK) ? XH_STATUS_OK : XH_STATUS_BUSY;
 }
 
 void XH_UART_BSP_UsartIrq(void *huart)

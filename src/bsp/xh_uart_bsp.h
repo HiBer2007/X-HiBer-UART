@@ -19,7 +19,10 @@ XH_Status XH_UART_BSP_UsartStartRx(void *huart, XH_UART_TransferMode want,
                                    XH_UART_TransferMode *effective);
 
 /** @brief 启动一次中断/DMA 发送（不阻塞）。 */
-XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len);
+XH_Status XH_UART_BSP_UsartResolveTx(void *huart, XH_UART_TransferMode want,
+                                      XH_UART_TransferMode *effective);
+XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len,
+                                    XH_UART_TransferMode mode);
 
 /** @brief 中断分发：把 UART/DMA 事件转给模块层。 */
 void XH_UART_BSP_UsartIrq(void *huart);
