@@ -65,7 +65,7 @@ const char *XH_UART_Version(void)
   return "0.1.0";
 }
 
-XH_Status XH_UART_Init(void)
+XH_Status UartInit(void)
 {
   std::memset(s_ports, 0, sizeof(s_ports));
   s_rx_arena_used = 0u;
@@ -74,12 +74,12 @@ XH_Status XH_UART_Init(void)
   return XH_STATUS_OK;
 }
 
-XH_Status XH_UART_Start(void)
+XH_Status UartStart(void)
 {
   return s_initialized ? XH_STATUS_OK : XH_STATUS_STATE_ERR;
 }
 
-XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
+XH_Status UartRegister(const XH_UART_PortCfg *cfg, void **out)
 {
   if (out != nullptr) {
     *out = nullptr;
@@ -161,7 +161,7 @@ void *XH_UART_PortFind(const char *name)
   return nullptr;
 }
 
-uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms)
+uint32_t UartRead(void *port, void *data, uint32_t len, uint32_t timeout_ms)
 {
   (void)timeout_ms;
   PortImpl *p = AsPort(port);
@@ -171,7 +171,7 @@ uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms)
   return XH_Base_ByteRingRead(&p->rx_ring, data, len);
 }
 
-uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms)
+uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_ms)
 {
   (void)timeout_ms;
   PortImpl *p = AsPort(port);
@@ -195,20 +195,20 @@ uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t time
   return chunk;
 }
 
-XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms)
+XH_Status UartFlush(void *port, uint32_t timeout_ms)
 {
   (void)timeout_ms;
   /* 发送为同步轮询：Write 返回即已发完 */
   return (AsPort(port) != nullptr) ? XH_STATUS_OK : XH_STATUS_PTR_NULL;
 }
 
-void XH_UART_Poll(void)
+void UartPoll(void)
 {
   /* 只允许软件侧处理。硬件收发一律由 IT/DMA 回调驱动（PLAN §9.1.0），
      这里不做任何「取字节」动作——轮询接收在 RTOS 下必然丢数据。 */
 }
 
-void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len)
+void UartOnRxData(void *instance, const uint8_t *data, uint32_t len)
 {
   if (!s_initialized || (instance == nullptr) || (data == nullptr) || (len == 0u)) {
     return;
@@ -227,7 +227,7 @@ void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len)
   }
 }
 
-void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len)
+void UartUsbCdcOnReceive(const uint8_t *data, uint32_t len)
 {
   if (!s_initialized || (data == nullptr) || (len == 0u)) {
     return;
@@ -245,7 +245,7 @@ void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len)
     return;
   }
 }
-XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
+XH_Status UartGetModes(void *port, XH_UART_TransferMode *rx_mode,
                            XH_UART_TransferMode *tx_mode)
 {
   PortImpl *p = AsPort(port);
@@ -261,7 +261,7 @@ XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
   return XH_STATUS_OK;
 }
 
-XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out)
+XH_Status UartGetStats(void *port, XH_UART_Stats *out)
 {
   PortImpl *p = AsPort(port);
   if (out == nullptr) {
@@ -273,3 +273,94 @@ XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out)
   *out = p->stats;
   return XH_STATUS_OK;
 }
+
+// ===========================================================================
+// 权威接口（C++）：XH::UART
+// ===========================================================================
+namespace XH {
+namespace UART {
+
+XH_Status Core::Init() { return UartInit(); }
+XH_Status Core::Start() { return UartStart(); }
+void Core::Poll() { UartPoll(); }
+void Core::OnUsbCdcReceive(const uint8_t *data, uint32_t len) { UartUsbCdcOnReceive(data, len); }
+
+XH_Status Port::Register(const XH_UART_PortCfg *cfg, Port *out)
+{
+  void *handle = nullptr;
+  const XH_Status st = UartRegister(cfg, &handle);
+  if (out != nullptr) {
+    out->handle_ = (st == XH_STATUS_OK) ? handle : nullptr;
+  }
+  return st;
+}
+
+uint32_t Port::Read(void *data, uint32_t len, uint32_t timeout_ms)
+{
+  return UartRead(handle_, data, len, timeout_ms);
+}
+
+uint32_t Port::Write(const void *data, uint32_t len, uint32_t timeout_ms)
+{
+  return UartWrite(handle_, data, len, timeout_ms);
+}
+
+XH_Status Port::Flush(uint32_t timeout_ms) { return UartFlush(handle_, timeout_ms); }
+
+XH_Status Port::Modes(XH_UART_TransferMode *rx_mode, XH_UART_TransferMode *tx_mode)
+{
+  return UartGetModes(handle_, rx_mode, tx_mode);
+}
+
+XH_Status Port::Stats(XH_UART_Stats *out) { return UartGetStats(handle_, out); }
+
+}  // namespace UART
+}  // namespace XH
+
+// ===========================================================================
+// C 兼容层：只做转调
+// ===========================================================================
+extern "C" {
+
+XH_Status XH_UART_Init(void) { return XH::UART::Core::Init(); }
+XH_Status XH_UART_Start(void) { return XH::UART::Core::Start(); }
+void XH_UART_Poll(void) { XH::UART::Core::Poll(); }
+void XH_UART_UsbCdcOnReceive(const uint8_t *data, uint32_t len) {
+  XH::UART::Core::OnUsbCdcReceive(data, len);
+}
+void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len) {
+  UartOnRxData(instance, data, len);
+}
+
+XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
+{
+  XH::UART::Port port;
+  const XH_Status st = XH::UART::Port::Register(cfg, &port);
+  if (out != nullptr) {
+    *out = port.Handle();
+  }
+  return st;
+}
+
+uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms) {
+  return XH::UART::Port(port).Read(data, len, timeout_ms);
+}
+
+uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms) {
+  return XH::UART::Port(port).Write(data, len, timeout_ms);
+}
+
+XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms) {
+  return XH::UART::Port(port).Flush(timeout_ms);
+}
+
+XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
+                           XH_UART_TransferMode *tx_mode) {
+  return XH::UART::Port(port).Modes(rx_mode, tx_mode);
+}
+
+XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out) {
+  return XH::UART::Port(port).Stats(out);
+}
+
+}  // extern "C"
