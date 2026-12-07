@@ -2,12 +2,38 @@
  * @file    xh_uart_bsp.cpp
  * @brief   X-HiBer-UART 的 BSP 层（HAL1，STM32Cube HAL）。
  *
- * 本阶段实现 USART 的发送通道（轮询）与硬件使能；
- * 接收侧（DMA + IDLE）与 ST USB Device CDC 桥接在后续迭代补齐。
+ * IO 模式铁律（PLAN §9.1.0）：本层**不做任何硬件轮询收发**。
+ * 接收在 Init 阶段就挂上 IT 或 DMA 通道，回调里只写环形缓冲并重新挂起；
+ * 具体走 IT 还是 DMA 由用户在 PortCfg 里声明，这里只负责挂接。
  */
 #include "xh_uart_bsp.h"
 
 #include "main.h"
+
+namespace {
+
+constexpr uint16_t kDmaRxBufBytes = 256u;
+
+uint8_t s_rx_byte;                 /**< IT 模式单字节落点 */
+uint8_t s_dma_rx_buf[kDmaRxBufBytes]; /**< DMA 模式落点（主 RAM，DMA 可达） */
+void *s_rx_owner;                  /**< 当前占用接收通道的 huart */
+XH_UART_TransferMode s_rx_mode;
+
+/** 重新挂起接收：只在 ISR/回调里调用。 */
+void RearmRx(void)
+{
+  auto *h = static_cast<UART_HandleTypeDef *>(s_rx_owner);
+  if (h == nullptr) {
+    return;
+  }
+  if (s_rx_mode == XH_UART_MODE_DMA) {
+    (void)HAL_UARTEx_ReceiveToIdle_DMA(h, s_dma_rx_buf, kDmaRxBufBytes);
+  } else {
+    (void)HAL_UART_Receive_IT(h, &s_rx_byte, 1u);
+  }
+}
+
+}  // namespace
 
 XH_Status XH_UART_BSP_UsartEnable(void *huart, uint32_t baud)
 {
@@ -24,20 +50,42 @@ XH_Status XH_UART_BSP_UsartEnable(void *huart, uint32_t baud)
   return XH_STATUS_OK;
 }
 
+XH_Status XH_UART_BSP_UsartStartRx(void *huart, XH_UART_TransferMode want,
+                                   XH_UART_TransferMode *effective)
+{
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if (h == nullptr) {
+    return XH_STATUS_PTR_NULL;
+  }
+  if (want == XH_UART_MODE_POLLING) {
+    /* 轮询接收在 RTOS 下必然丢数据，本层直接拒绝 */
+    return XH_STATUS_NOT_SUPPORT;
+  }
+  XH_UART_TransferMode eff = want;
+  if (want == XH_UART_MODE_AUTO) {
+    /* AUTO 只在 DMA 与 IT 之间选，绝不降级到轮询 */
+    eff = (h->hdmarx != nullptr) ? XH_UART_MODE_DMA : XH_UART_MODE_IT;
+  } else if ((want == XH_UART_MODE_DMA) && (h->hdmarx == nullptr)) {
+    /* 用户要 DMA 但 CubeMX 没生成 DMA 配置：明确报错，不静默替换 */
+    return XH_STATUS_NOT_SUPPORT;
+  }
+  s_rx_owner = huart;
+  s_rx_mode = eff;
+  if (effective != nullptr) {
+    *effective = eff;
+  }
+  RearmRx();
+  return XH_STATUS_OK;
+}
+
 XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len)
 {
   auto *h = static_cast<UART_HandleTypeDef *>(huart);
   if ((h == nullptr) || (data == nullptr) || (len == 0u)) {
     return XH_STATUS_ARG_ERR;
   }
-  /* 轮询发送：不依赖中断与 RTOS，任何配置下都能用。
-     超时按波特率估算（10 位/字节 + 余量），最慢约 1 秒。 */
-  const uint32_t baud = (h->Init.BaudRate != 0u) ? h->Init.BaudRate : 115200u;
-  uint32_t timeout = (static_cast<uint32_t>(len) * 10u * 1000u) / baud + 20u;
-  if (timeout > 1000u) {
-    timeout = 1000u;
-  }
-  return (HAL_UART_Transmit(h, const_cast<uint8_t *>(data), len, timeout) == HAL_OK)
+  /* 发送走中断通道：不阻塞调用线程。完成后由 HAL_UART_TxCpltCallback 释放。 */
+  return (HAL_UART_Transmit_IT(h, const_cast<uint8_t *>(data), len) == HAL_OK)
              ? XH_STATUS_OK
              : XH_STATUS_BUSY;
 }
@@ -50,32 +98,40 @@ void XH_UART_BSP_UsartIrq(void *huart)
   }
 }
 
-uint32_t XH_UART_BSP_UsartPollRx(void *huart, uint8_t *buf, uint16_t cap)
-{
-  auto *h = static_cast<UART_HandleTypeDef *>(huart);
-  if ((h == nullptr) || (buf == nullptr) || (cap == 0u)) {
-    return 0u;
-  }
-  /* 非阻塞取字节：超时 0 表示"有多少拿多少"。
-     注意 HAL_UART_Receive 要求收满请求长度才返回，所以这里逐字节取，
-     不能一次请求 64 字节（那样永远凑不满、永远返回超时）。 */
-  uint32_t got = 0u;
-  while (got < cap) {
-    /* 超时退出后 HAL 可能把 RxState 留在非 READY，下一轮会一直 HAL_BUSY，
-       表现为"只收到 1 个字节"。先兜底复位接收状态机。 */
-    if (h->RxState != HAL_UART_STATE_READY) {
-      (void)HAL_UART_AbortReceive(h);
-    }
-    if (HAL_UART_Receive(h, &buf[got], 1u, 0u) != HAL_OK) {
-      break;
-    }
-    ++got;
-  }
-  return got;
-}
-
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
 {
   (void)usb_device;
   return XH_STATUS_NOT_SUPPORT;
+}
+
+/* ------------------------------------------------------------------------- */
+/* HAL 回调：只做「投递到环形缓冲 + 重新挂起」，不做任何等待                 */
+/* ------------------------------------------------------------------------- */
+extern "C" void HAL_UART_RxCpltCallback(UART_HandleTypeDef *huart)
+{
+  if (static_cast<void *>(huart) != s_rx_owner) {
+    return;
+  }
+  XH_UART_OnRxData(huart, &s_rx_byte, 1u);
+  RearmRx();
+}
+
+extern "C" void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t Size)
+{
+  if (static_cast<void *>(huart) != s_rx_owner) {
+    return;
+  }
+  if (Size != 0u) {
+    XH_UART_OnRxData(huart, s_dma_rx_buf, Size);
+  }
+  RearmRx();
+}
+
+extern "C" void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart)
+{
+  if (static_cast<void *>(huart) != s_rx_owner) {
+    return;
+  }
+  /* 溢出/帧错误后 HAL 会退出接收，必须重新挂起，否则永久收不到数据 */
+  RearmRx();
 }

@@ -19,7 +19,6 @@ constexpr uint16_t kDefaultRxSize = 512u;
 constexpr uint16_t kDefaultTxSize = 512u;
 constexpr uint32_t kNameMax = 24u;
 constexpr uint16_t kRxArenaBytes = 4096u; /* 8 端口 × 512B 接收环 */
-constexpr uint16_t kPollChunk = 64u;      /* 每次 Poll 每端口最多取的字节数 */
 
 struct PortImpl {
   bool used;
@@ -29,6 +28,8 @@ struct PortImpl {
   char name[kNameMax];
   XH_UART_Stats stats;
   XH_Base_ByteRing rx_ring;
+  XH_UART_TransferMode rx_mode;
+  XH_UART_TransferMode tx_mode;
 };
 
 PortImpl s_ports[kMaxPorts];
@@ -121,11 +122,17 @@ XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
   }
 
   if (cfg->kind == XH_UART_KIND_USART) {
-    const XH_Status st = XH_UART_BSP_UsartEnable(port.instance, cfg->baud);
+    XH_Status st = XH_UART_BSP_UsartEnable(port.instance, cfg->baud);
+    if (st == XH_STATUS_OK) {
+      /* 接收在 Init 阶段就挂好 IT/DMA 通道，绝不把搬字节留给 Poll */
+      st = XH_UART_BSP_UsartStartRx(port.instance, cfg->rx_mode, &port.rx_mode);
+    }
     if (st != XH_STATUS_OK) {
       port.used = false;
       return st;
     }
+    port.tx_mode = (cfg->tx_mode == XH_UART_MODE_POLLING) ? XH_UART_MODE_POLLING
+                                                          : XH_UART_MODE_IT;
   } else {
     const XH_Status st = XH_UART_BSP_UsbCdcStEnable(port.instance);
     if (st != XH_STATUS_OK) {
@@ -161,9 +168,7 @@ uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms)
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
-  const uint32_t got = XH_Base_ByteRingRead(&p->rx_ring, data, len);
-  p->stats.rx_bytes += got;
-  return got;
+  return XH_Base_ByteRingRead(&p->rx_ring, data, len);
 }
 
 uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms)
@@ -196,26 +201,43 @@ XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms)
 
 void XH_UART_Poll(void)
 {
-  if (!s_initialized) {
+  /* 只允许软件侧处理。硬件收发一律由 IT/DMA 回调驱动（PLAN §9.1.0），
+     这里不做任何「取字节」动作——轮询接收在 RTOS 下必然丢数据。 */
+}
+
+void XH_UART_OnRxData(void *instance, const uint8_t *data, uint32_t len)
+{
+  if (!s_initialized || (instance == nullptr) || (data == nullptr) || (len == 0u)) {
     return;
   }
-  /* 把已到达的字节搬进接收环。DMA+IDLE 接入后这里换成中断侧写入。 */
   for (uint32_t i = 0u; i < s_port_count; ++i) {
     PortImpl &p = s_ports[i];
-    if (!p.used || (p.kind != XH_UART_KIND_USART)) {
+    if (!p.used || (p.instance != instance)) {
       continue;
     }
-    uint8_t chunk[kPollChunk];
-    const uint32_t got =
-        XH_UART_BSP_UsartPollRx(p.instance, chunk, static_cast<uint16_t>(sizeof(chunk)));
-    if (got == 0u) {
-      continue;
+    const uint32_t written = XH_Base_ByteRingWrite(&p.rx_ring, data, len);
+    if (written < len) {
+      p.stats.rx_dropped += (len - written);
     }
-    const uint32_t written = XH_Base_ByteRingWrite(&p.rx_ring, chunk, got);
-    if (written < got) {
-      p.stats.rx_dropped += (got - written);
-    }
+    p.stats.rx_bytes += written;
+    return;
   }
+}
+
+XH_Status XH_UART_GetModes(void *port, XH_UART_TransferMode *rx_mode,
+                           XH_UART_TransferMode *tx_mode)
+{
+  PortImpl *p = AsPort(port);
+  if (p == nullptr) {
+    return XH_STATUS_ARG_ERR;
+  }
+  if (rx_mode != nullptr) {
+    *rx_mode = p->rx_mode;
+  }
+  if (tx_mode != nullptr) {
+    *tx_mode = p->tx_mode;
+  }
+  return XH_STATUS_OK;
 }
 
 XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out)
