@@ -56,11 +56,17 @@ uint32_t XH_UART_BSP_UsartPollRx(void *huart, uint8_t *buf, uint16_t cap)
   if ((h == nullptr) || (buf == nullptr) || (cap == 0u)) {
     return 0u;
   }
-  /* 非阻塞取字节：超时 0 表示"有多少拿多少"。DMA+IDLE 接入前这是通用兜底路径。 */
-  if (HAL_UART_Receive(h, buf, cap, 0u) != HAL_OK) {
-    return 0u;
+  /* 非阻塞取字节：超时 0 表示"有多少拿多少"。
+     注意 HAL_UART_Receive 要求收满请求长度才返回，所以这里逐字节取，
+     不能一次请求 64 字节（那样永远凑不满、永远返回超时）。 */
+  uint32_t got = 0u;
+  while (got < cap) {
+    if (HAL_UART_Receive(h, &buf[got], 1u, 0u) != HAL_OK) {
+      break;
+    }
+    ++got;
   }
-  return cap;
+  return got;
 }
 
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
