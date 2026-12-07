@@ -301,16 +301,16 @@ XH_Status UartFlush(void *port, uint32_t timeout_ms)
   if (p == nullptr) {
     return XH_STATUS_PTR_NULL;
   }
-  const uint32_t start = XH_OS_TickGet();
+  const uint32_t start = XH_OS_v1_TickGet();
   for (;;) {
     PumpTx(p);
     if ((p->tx_head == p->tx_tail) && !p->tx_busy) {
       return XH_STATUS_OK;
     }
-    if ((timeout_ms != XH_OS_WAIT_FOREVER) && ((XH_OS_TickGet() - start) >= timeout_ms)) {
+    if ((timeout_ms != XH_OS_WAIT_FOREVER) && ((XH_OS_v1_TickGet() - start) >= timeout_ms)) {
       return XH_STATUS_TIMEOUT;
     }
-    XH_OS_Delay(1u);
+    XH_OS_v1_Delay(1u);
   }
 }
 
