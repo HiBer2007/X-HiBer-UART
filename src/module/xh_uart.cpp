@@ -18,7 +18,8 @@ constexpr uint32_t kMaxPorts = 8u;
 constexpr uint16_t kDefaultRxSize = 512u;
 constexpr uint16_t kDefaultTxSize = 512u;
 constexpr uint32_t kNameMax = 24u;
-constexpr uint16_t kRxArenaBytes = 4096u; /* 8 端口 × 512B 接收环 */
+constexpr uint16_t kRxArenaBytes = 8192u;
+constexpr uint16_t kUsbRxSize = 2048u; /* USB CDC 突发包远大于串口 */ /* 8 端口 × 512B 接收环 */
 
 struct PortImpl {
   bool used;
@@ -159,7 +160,9 @@ XH_Status UartRegister(const XH_UART_PortCfg *cfg, void **out)
   (void)cfg->use_ccm;
 
   /* 接收环形缓冲：容量向上取到 2 的幂，供无锁 SPSC 环使用 */
-  uint32_t want = (cfg->rx_size != 0u) ? cfg->rx_size : kDefaultRxSize;
+  const uint32_t def_size =
+      (cfg->kind == XH_UART_KIND_USB_CDC_ST) ? kUsbRxSize : kDefaultRxSize;
+  uint32_t want = (cfg->rx_size != 0u) ? cfg->rx_size : def_size;
   uint32_t cap = 2u;
   while (cap < want) {
     cap <<= 1u;
