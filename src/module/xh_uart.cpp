@@ -73,7 +73,7 @@ PortImpl *AsPort(void *port)
 /** @brief 从发送环里取一段连续数据启动一次传输；传输中或没数据则什么都不做。 */
 void PumpTx(PortImpl *p)
 {
-  if ((p == nullptr) || !p->used) {
+  if ((p == nullptr) || !p->used || (p->kind != XH_UART_KIND_USART)) {
     return;
   }
   if (p->tx_busy || (p->tx_mem == nullptr)) {
@@ -92,11 +92,8 @@ void PumpTx(PortImpl *p)
   if (chunk > 0xFFFFu) {
     chunk = 0xFFFFu;
   }
-  const XH_Status st =
-      (p->kind == XH_UART_KIND_USART)
-          ? XH_UART_BSP_UsartStartTx(p->instance, p->tx_mem + p->tx_tail,
-                                     static_cast<uint16_t>(chunk), p->tx_mode)
-          : XH_UART_BSP_UsbCdcStartTx(p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk));
+  const XH_Status st = XH_UART_BSP_UsartStartTx(
+      p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
@@ -264,7 +261,29 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
-  
+  if (p->kind == XH_UART_KIND_USB_CDC_ST) {
+    /* USB CDC：CDC_Transmit_FS 在上一包未发完时返回 USBD_BUSY，而上一包的完成
+       由 USB 中断推进（实测 USBD_CDC_DataIn 正常触发）。因此这里做**有界重试**：
+       一小段忙等通常就够等到上一包发完，让一整行日志能连续发出去，而不是每个
+       Log() 片段都丢掉。重试有上限，不会长期阻塞线程。 */
+    const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
+    bool sent = false;
+    for (uint32_t retry = 0u; retry < 200u; ++retry) {
+      if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
+                                    static_cast<uint16_t>(chunk)) == XH_STATUS_OK) {
+        sent = true;
+        break;
+      }
+      for (volatile uint32_t spin = 0u; spin < 8u; ++spin) {
+      }
+    }
+    if (!sent) {
+      p->stats.tx_dropped += chunk;
+      return 0u;
+    }
+    p->stats.tx_bytes += chunk;
+    return chunk;
+  }
   {
     /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲） */
     const uint8_t *src = static_cast<const uint8_t *>(data);
