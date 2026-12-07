@@ -61,6 +61,11 @@ uint32_t XH_UART_BSP_UsartPollRx(void *huart, uint8_t *buf, uint16_t cap)
      不能一次请求 64 字节（那样永远凑不满、永远返回超时）。 */
   uint32_t got = 0u;
   while (got < cap) {
+    /* 超时退出后 HAL 可能把 RxState 留在非 READY，下一轮会一直 HAL_BUSY，
+       表现为"只收到 1 个字节"。先兜底复位接收状态机。 */
+    if (h->RxState != HAL_UART_STATE_READY) {
+      (void)HAL_UART_AbortReceive(h);
+    }
     if (HAL_UART_Receive(h, &buf[got], 1u, 0u) != HAL_OK) {
       break;
     }
