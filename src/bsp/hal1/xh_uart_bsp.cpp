@@ -143,6 +143,17 @@ XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len)
   if ((data == nullptr) || (len == 0u)) {
     return XH_STATUS_ARG_ERR;
   }
+  /* ST 的 USBD_CDC_TransmitPacket() 有个坑：它**先**把 TxState 置 1，再调用
+     USBD_LL_Transmit，且**忽略后者的返回值**。若在 USB 还没枚举完成时发送，
+     传输根本没被挂起，但 TxState 永远停在 1 —— 之后所有 CDC_Transmit_FS 都返回
+     USBD_BUSY，USB 发送永久死掉（实测 EP1 的 IN 完成回调一次都没触发过）。
+     因此这里必须先确认设备已处于 CONFIGURED 状态，否则直接丢弃。 */
+  if (hUsbDeviceFS.dev_state != USBD_STATE_CONFIGURED) {
+    ++s_usb_tx_attempts;
+    ++s_usb_tx_busy;
+    s_usb_tx_last_ret = USBD_BUSY;
+    return XH_STATUS_BUSY;
+  }
   ++s_usb_tx_attempts;
   const uint8_t ret = CDC_Transmit_FS(const_cast<uint8_t *>(data), len);
   s_usb_tx_last_ret = ret;
