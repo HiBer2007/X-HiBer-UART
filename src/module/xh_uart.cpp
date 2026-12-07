@@ -266,23 +266,36 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
        由 USB 中断推进（实测 USBD_CDC_DataIn 正常触发）。因此这里做**有界重试**：
        一小段忙等通常就够等到上一包发完，让一整行日志能连续发出去，而不是每个
        Log() 片段都丢掉。重试有上限，不会长期阻塞线程。 */
-    const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
-    bool sent = false;
-    for (uint32_t retry = 0u; retry < 200u; ++retry) {
-      if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
-                                    static_cast<uint16_t>(chunk)) == XH_STATUS_OK) {
-        sent = true;
+    /* 每次只提交 ≤64 字节（USB FS 单包上限）：这样一笔传输只需一次 IN 完成即可收尾，
+       不依赖栈内多包链式续发（实测链式续发会长时间停在"进行中"）。
+       整段数据按 64 字节步进，每步做有界重试。 */
+    const uint8_t *src = static_cast<const uint8_t *>(data);
+    uint32_t sent = 0u;
+    while (sent < len) {
+      uint32_t step = len - sent;
+      if (step > 64u) {
+        step = 64u;
+      }
+      bool ok = false;
+      for (uint32_t retry = 0u; retry < 200u; ++retry) {
+        if (XH_UART_BSP_UsbCdcStartTx(src + sent, static_cast<uint16_t>(step)) ==
+            XH_STATUS_OK) {
+          ok = true;
+          break;
+        }
+        for (volatile uint32_t spin = 0u; spin < 8u; ++spin) {
+        }
+      }
+      if (!ok) {
         break;
       }
-      for (volatile uint32_t spin = 0u; spin < 8u; ++spin) {
-      }
+      sent += step;
     }
-    if (!sent) {
-      p->stats.tx_dropped += chunk;
-      return 0u;
+    if (sent < len) {
+      p->stats.tx_dropped += (len - sent);
     }
-    p->stats.tx_bytes += chunk;
-    return chunk;
+    p->stats.tx_bytes += sent;
+    return sent;
   }
   {
     /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲） */
