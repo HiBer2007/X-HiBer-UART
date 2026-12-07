@@ -30,6 +30,10 @@ void XH_UART_BSP_UsartIrq(void *huart);
 /** @brief ST USB Device CDC 后端发送（不阻塞）。 */
 XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len);
 
+/* USB CDC 发送诊断：attempts/ok/busy/last_ret，用于定位发送卡死 */
+void XH_UART_BSP_UsbCdcTxDiag(uint32_t *attempts, uint32_t *ok, uint32_t *busy,
+                              uint32_t *last_ret);
+
 /** @brief ST USB Device CDC 后端：挂接接收/发送回调。 */
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device);
 

@@ -132,13 +132,35 @@ XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
   return (usb_device != nullptr) ? XH_STATUS_OK : XH_STATUS_PTR_NULL;
 }
 
+/* USB CDC 发送诊断计数：用于定位"数据写了但没上总线"的问题 */
+uint32_t s_usb_tx_attempts;
+uint32_t s_usb_tx_ok;
+uint32_t s_usb_tx_busy;
+uint32_t s_usb_tx_last_ret;
+
 XH_Status XH_UART_BSP_UsbCdcStartTx(const uint8_t *data, uint16_t len)
 {
   if ((data == nullptr) || (len == 0u)) {
     return XH_STATUS_ARG_ERR;
   }
-  return (CDC_Transmit_FS(const_cast<uint8_t *>(data), len) == USBD_OK) ? XH_STATUS_OK
-                                                                      : XH_STATUS_BUSY;
+  ++s_usb_tx_attempts;
+  const uint8_t ret = CDC_Transmit_FS(const_cast<uint8_t *>(data), len);
+  s_usb_tx_last_ret = ret;
+  if (ret == USBD_OK) {
+    ++s_usb_tx_ok;
+    return XH_STATUS_OK;
+  }
+  ++s_usb_tx_busy;
+  return XH_STATUS_BUSY;
+}
+
+void XH_UART_BSP_UsbCdcTxDiag(uint32_t *attempts, uint32_t *ok, uint32_t *busy,
+                              uint32_t *last_ret)
+{
+  if (attempts != nullptr) { *attempts = s_usb_tx_attempts; }
+  if (ok != nullptr) { *ok = s_usb_tx_ok; }
+  if (busy != nullptr) { *busy = s_usb_tx_busy; }
+  if (last_ret != nullptr) { *last_ret = s_usb_tx_last_ret; }
 }
 
 /* ------------------------------------------------------------------------- */
