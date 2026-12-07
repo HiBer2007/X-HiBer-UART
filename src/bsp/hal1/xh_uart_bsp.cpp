@@ -50,6 +50,19 @@ void XH_UART_BSP_UsartIrq(void *huart)
   }
 }
 
+uint32_t XH_UART_BSP_UsartPollRx(void *huart, uint8_t *buf, uint16_t cap)
+{
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if ((h == nullptr) || (buf == nullptr) || (cap == 0u)) {
+    return 0u;
+  }
+  /* 非阻塞取字节：超时 0 表示"有多少拿多少"。DMA+IDLE 接入前这是通用兜底路径。 */
+  if (HAL_UART_Receive(h, buf, cap, 0u) != HAL_OK) {
+    return 0u;
+  }
+  return cap;
+}
+
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
 {
   (void)usb_device;

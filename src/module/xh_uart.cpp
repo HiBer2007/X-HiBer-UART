@@ -7,6 +7,7 @@
  */
 #include "xh_uart.hpp"
 
+#include "xh_ring.h"
 #include "xh_uart_bsp.h"
 
 #include <cstring>
@@ -17,6 +18,8 @@ constexpr uint32_t kMaxPorts = 8u;
 constexpr uint16_t kDefaultRxSize = 512u;
 constexpr uint16_t kDefaultTxSize = 512u;
 constexpr uint32_t kNameMax = 24u;
+constexpr uint16_t kRxArenaBytes = 4096u; /* 8 端口 × 512B 接收环 */
+constexpr uint16_t kPollChunk = 64u;      /* 每次 Poll 每端口最多取的字节数 */
 
 struct PortImpl {
   bool used;
@@ -25,9 +28,12 @@ struct PortImpl {
   uint32_t baud;
   char name[kNameMax];
   XH_UART_Stats stats;
+  XH_Base_ByteRing rx_ring;
 };
 
 PortImpl s_ports[kMaxPorts];
+uint8_t s_rx_arena[kRxArenaBytes];
+uint16_t s_rx_arena_used;
 uint32_t s_port_count;
 bool s_initialized;
 
@@ -61,6 +67,7 @@ const char *XH_UART_Version(void)
 XH_Status XH_UART_Init(void)
 {
   std::memset(s_ports, 0, sizeof(s_ports));
+  s_rx_arena_used = 0u;
   s_port_count = 0u;
   s_initialized = true;
   return XH_STATUS_OK;
@@ -93,9 +100,25 @@ XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
   port.instance = cfg->instance;
   port.baud = cfg->baud;
   CopyName(port.name, (cfg->name != nullptr) ? cfg->name : "uart");
-  (void)cfg->rx_size;
   (void)cfg->tx_size;
   (void)cfg->use_ccm;
+
+  /* 接收环形缓冲：容量向上取到 2 的幂，供无锁 SPSC 环使用 */
+  uint32_t want = (cfg->rx_size != 0u) ? cfg->rx_size : kDefaultRxSize;
+  uint32_t cap = 2u;
+  while (cap < want) {
+    cap <<= 1u;
+  }
+  if ((s_rx_arena_used + cap) > kRxArenaBytes) {
+    port.used = false;
+    return XH_STATUS_NO_MEM;
+  }
+  uint8_t *mem = &s_rx_arena[s_rx_arena_used];
+  s_rx_arena_used = static_cast<uint16_t>(s_rx_arena_used + cap);
+  if (XH_Base_ByteRingInit(&port.rx_ring, mem, cap) != XH_STATUS_OK) {
+    port.used = false;
+    return XH_STATUS_INIT_ERR;
+  }
 
   if (cfg->kind == XH_UART_KIND_USART) {
     const XH_Status st = XH_UART_BSP_UsartEnable(port.instance, cfg->baud);
@@ -138,8 +161,9 @@ uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms)
   if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
     return 0u;
   }
-  /* 接收环形缓冲尚未接入：暂时没有数据可读 */
-  return 0u;
+  const uint32_t got = XH_Base_ByteRingRead(&p->rx_ring, data, len);
+  p->stats.rx_bytes += got;
+  return got;
 }
 
 uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms)
@@ -172,7 +196,26 @@ XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms)
 
 void XH_UART_Poll(void)
 {
-  /* USART 轮询发送无需泵；USB CDC 后端接入后在此推进 */
+  if (!s_initialized) {
+    return;
+  }
+  /* 把已到达的字节搬进接收环。DMA+IDLE 接入后这里换成中断侧写入。 */
+  for (uint32_t i = 0u; i < s_port_count; ++i) {
+    PortImpl &p = s_ports[i];
+    if (!p.used || (p.kind != XH_UART_KIND_USART)) {
+      continue;
+    }
+    uint8_t chunk[kPollChunk];
+    const uint32_t got =
+        XH_UART_BSP_UsartPollRx(p.instance, chunk, static_cast<uint16_t>(sizeof(chunk)));
+    if (got == 0u) {
+      continue;
+    }
+    const uint32_t written = XH_Base_ByteRingWrite(&p.rx_ring, chunk, got);
+    if (written < got) {
+      p.stats.rx_dropped += (got - written);
+    }
+  }
 }
 
 XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out)
