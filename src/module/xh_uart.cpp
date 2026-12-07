@@ -1,10 +1,57 @@
 /**
  * @file    xh_uart.cpp
- * @brief   X-HiBer-UART 模块层：端口注册表、统一读写语义、缓冲管理。
+ * @brief   X-HiBer-UART 模块层：端口注册表与统一读写语义。
  *
- * M0 阶段：接口骨架。M4 阶段实现 DMA+IDLE 接收、TX 排队、USB CDC 后端。
+ * 当前实现：USART 发送通道（BSP 轮询）+ 端口注册/查找/统计。
+ * 接收环形缓冲与 USB CDC 后端在后续迭代补齐（接口已固定，调用方无感）。
  */
 #include "xh_uart.hpp"
+
+#include "xh_uart_bsp.h"
+
+#include <cstring>
+
+namespace {
+
+constexpr uint32_t kMaxPorts = 8u;
+constexpr uint16_t kDefaultRxSize = 512u;
+constexpr uint16_t kDefaultTxSize = 512u;
+constexpr uint32_t kNameMax = 24u;
+
+struct PortImpl {
+  bool used;
+  XH_UART_Kind kind;
+  void *instance;
+  uint32_t baud;
+  char name[kNameMax];
+  XH_UART_Stats stats;
+};
+
+PortImpl s_ports[kMaxPorts];
+uint32_t s_port_count;
+bool s_initialized;
+
+void CopyName(char *dst, const char *src)
+{
+  uint32_t i = 0u;
+  if (src != nullptr) {
+    for (; (i + 1u < kNameMax) && (src[i] != '\0'); ++i) {
+      dst[i] = src[i];
+    }
+  }
+  dst[i] = '\0';
+}
+
+PortImpl *AsPort(void *port)
+{
+  auto *p = static_cast<PortImpl *>(port);
+  if ((p == nullptr) || !p->used) {
+    return nullptr;
+  }
+  return p;
+}
+
+}  // namespace
 
 const char *XH_UART_Version(void)
 {
@@ -13,64 +60,130 @@ const char *XH_UART_Version(void)
 
 XH_Status XH_UART_Init(void)
 {
-  return XH_STATUS_NOT_SUPPORT;
+  std::memset(s_ports, 0, sizeof(s_ports));
+  s_port_count = 0u;
+  s_initialized = true;
+  return XH_STATUS_OK;
 }
 
 XH_Status XH_UART_Start(void)
 {
-  return XH_STATUS_NOT_SUPPORT;
+  return s_initialized ? XH_STATUS_OK : XH_STATUS_STATE_ERR;
 }
 
 XH_Status XH_UART_Register(const XH_UART_PortCfg *cfg, void **out)
 {
-  (void)cfg;
   if (out != nullptr) {
     *out = nullptr;
   }
-  return XH_STATUS_NOT_SUPPORT;
+  if (!s_initialized || (cfg == nullptr) || (cfg->instance == nullptr)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  if (s_port_count >= kMaxPorts) {
+    return XH_STATUS_FULL;
+  }
+  if ((cfg->kind != XH_UART_KIND_USART) && (cfg->kind != XH_UART_KIND_USB_CDC_ST)) {
+    return XH_STATUS_NOT_SUPPORT;
+  }
+
+  PortImpl &port = s_ports[s_port_count];
+  std::memset(&port, 0, sizeof(port));
+  port.used = true;
+  port.kind = cfg->kind;
+  port.instance = cfg->instance;
+  port.baud = cfg->baud;
+  CopyName(port.name, (cfg->name != nullptr) ? cfg->name : "uart");
+  (void)cfg->rx_size;
+  (void)cfg->tx_size;
+  (void)cfg->use_ccm;
+
+  if (cfg->kind == XH_UART_KIND_USART) {
+    const XH_Status st = XH_UART_BSP_UsartEnable(port.instance, cfg->baud);
+    if (st != XH_STATUS_OK) {
+      port.used = false;
+      return st;
+    }
+  } else {
+    const XH_Status st = XH_UART_BSP_UsbCdcStEnable(port.instance);
+    if (st != XH_STATUS_OK) {
+      port.used = false;
+      return st;
+    }
+  }
+
+  ++s_port_count;
+  if (out != nullptr) {
+    *out = &port;
+  }
+  return XH_STATUS_OK;
 }
 
 void *XH_UART_PortFind(const char *name)
 {
-  (void)name;
+  if ((name == nullptr) || !s_initialized) {
+    return nullptr;
+  }
+  for (uint32_t i = 0u; i < s_port_count; ++i) {
+    if (std::strcmp(s_ports[i].name, name) == 0) {
+      return &s_ports[i];
+    }
+  }
   return nullptr;
 }
 
 uint32_t XH_UART_Read(void *port, void *data, uint32_t len, uint32_t timeout_ms)
 {
-  (void)port;
-  (void)data;
-  (void)len;
   (void)timeout_ms;
+  PortImpl *p = AsPort(port);
+  if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
+    return 0u;
+  }
+  /* 接收环形缓冲尚未接入：暂时没有数据可读 */
   return 0u;
 }
 
 uint32_t XH_UART_Write(void *port, const void *data, uint32_t len, uint32_t timeout_ms)
 {
-  (void)port;
-  (void)data;
-  (void)len;
   (void)timeout_ms;
-  return 0u;
+  PortImpl *p = AsPort(port);
+  if ((p == nullptr) || (data == nullptr) || (len == 0u)) {
+    return 0u;
+  }
+  if (p->kind != XH_UART_KIND_USART) {
+    return 0u; /* USB CDC 后端待补齐 */
+  }
+  const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
+  const XH_Status st = XH_UART_BSP_UsartStartTx(
+      p->instance, static_cast<const uint8_t *>(data), static_cast<uint16_t>(chunk));
+  if (st != XH_STATUS_OK) {
+    p->stats.tx_dropped += chunk;
+    return 0u;
+  }
+  p->stats.tx_bytes += chunk;
+  return chunk;
 }
 
 XH_Status XH_UART_Flush(void *port, uint32_t timeout_ms)
 {
-  (void)port;
   (void)timeout_ms;
-  return XH_STATUS_NOT_SUPPORT;
+  /* 发送为同步轮询：Write 返回即已发完 */
+  return (AsPort(port) != nullptr) ? XH_STATUS_OK : XH_STATUS_PTR_NULL;
 }
 
 void XH_UART_Poll(void)
 {
+  /* USART 轮询发送无需泵；USB CDC 后端接入后在此推进 */
 }
 
 XH_Status XH_UART_GetStats(void *port, XH_UART_Stats *out)
 {
-  (void)port;
+  PortImpl *p = AsPort(port);
   if (out == nullptr) {
     return XH_STATUS_PTR_NULL;
   }
-  *out = XH_UART_Stats{};
-  return XH_STATUS_NOT_SUPPORT;
+  if (p == nullptr) {
+    return XH_STATUS_ARG_ERR;
+  }
+  *out = p->stats;
+  return XH_STATUS_OK;
 }

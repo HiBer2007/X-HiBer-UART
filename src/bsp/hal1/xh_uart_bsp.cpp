@@ -2,29 +2,52 @@
  * @file    xh_uart_bsp.cpp
  * @brief   X-HiBer-UART 的 BSP 层（HAL1，STM32Cube HAL）。
  *
- * M0 阶段：骨架。M4 阶段实现 DMA 循环接收 + IDLE 中断、DMA 发送排队、
- * ST USB Device CDC 回调桥接。
+ * 本阶段实现 USART 的发送通道（轮询）与硬件使能；
+ * 接收侧（DMA + IDLE）与 ST USB Device CDC 桥接在后续迭代补齐。
  */
 #include "xh_uart_bsp.h"
 
+#include "main.h"
+
 XH_Status XH_UART_BSP_UsartEnable(void *huart, uint32_t baud)
 {
-  (void)huart;
-  (void)baud;
-  return XH_STATUS_NOT_SUPPORT;
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if (h == nullptr) {
+    return XH_STATUS_PTR_NULL;
+  }
+  if (baud != 0u) {
+    h->Init.BaudRate = baud;
+    if (HAL_UART_Init(h) != HAL_OK) {
+      return XH_STATUS_INIT_ERR;
+    }
+  }
+  return XH_STATUS_OK;
 }
 
 XH_Status XH_UART_BSP_UsartStartTx(void *huart, const uint8_t *data, uint16_t len)
 {
-  (void)huart;
-  (void)data;
-  (void)len;
-  return XH_STATUS_NOT_SUPPORT;
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if ((h == nullptr) || (data == nullptr) || (len == 0u)) {
+    return XH_STATUS_ARG_ERR;
+  }
+  /* 轮询发送：不依赖中断与 RTOS，任何配置下都能用。
+     超时按波特率估算（10 位/字节 + 余量），最慢约 1 秒。 */
+  const uint32_t baud = (h->Init.BaudRate != 0u) ? h->Init.BaudRate : 115200u;
+  uint32_t timeout = (static_cast<uint32_t>(len) * 10u * 1000u) / baud + 20u;
+  if (timeout > 1000u) {
+    timeout = 1000u;
+  }
+  return (HAL_UART_Transmit(h, const_cast<uint8_t *>(data), len, timeout) == HAL_OK)
+             ? XH_STATUS_OK
+             : XH_STATUS_BUSY;
 }
 
 void XH_UART_BSP_UsartIrq(void *huart)
 {
-  (void)huart;
+  auto *h = static_cast<UART_HandleTypeDef *>(huart);
+  if (h != nullptr) {
+    HAL_UART_IRQHandler(h);
+  }
 }
 
 XH_Status XH_UART_BSP_UsbCdcStEnable(void *usb_device)
