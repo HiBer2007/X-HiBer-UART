@@ -259,12 +259,22 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
     return 0u;
   }
   if (p->kind == XH_UART_KIND_USB_CDC_ST) {
-    /* USB CDC 直接走 CDC_Transmit_FS：它内部有整包拷贝，不需要常驻缓冲。
-       （曾尝试让它也走发送环，但 USB 完成回调里无法安全地再启动一次传输，
-        会让输出卡死，故保持直写。） */
+    /* USB CDC：CDC_Transmit_FS 在上一包未发完时返回 USBD_BUSY，而上一包的完成
+       由 USB 中断推进（实测 USBD_CDC_DataIn 正常触发）。因此这里做**有界重试**：
+       一小段忙等通常就够等到上一包发完，让一整行日志能连续发出去，而不是每个
+       Log() 片段都丢掉。重试有上限，不会长期阻塞线程。 */
     const uint32_t chunk = (len > 0xFFFFu) ? 0xFFFFu : len;
-    if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
-                                  static_cast<uint16_t>(chunk)) != XH_STATUS_OK) {
+    bool sent = false;
+    for (uint32_t retry = 0u; retry < 400u; ++retry) {
+      if (XH_UART_BSP_UsbCdcStartTx(static_cast<const uint8_t *>(data),
+                                    static_cast<uint16_t>(chunk)) == XH_STATUS_OK) {
+        sent = true;
+        break;
+      }
+      for (volatile uint32_t spin = 0u; spin < 8u; ++spin) {
+      }
+    }
+    if (!sent) {
       p->stats.tx_dropped += chunk;
       return 0u;
     }
