@@ -1,99 +1,246 @@
 # X-HiBer-UART
 
-把片上 **USART/UART** 与 **USB CDC**（ST USB Device）统一成同一种「端口」对象：
-同样的 `Read/Write/Flush` 视角，不必区分底层是 DMA 串口还是 USB 虚拟串口。
+USART/USB CDC 统一串口库：把片上 USART/UART 与 USB CDC（ST USB Device）
+抽象成同一种「端口」对象——同样的 `Read / Write / Flush` 视角，不必区分底层
+是 DMA 串口还是 USB 虚拟串口；适合做统一日志口、命令行通道与协议串口。
 
-## 本库：
+- **声明-校验-回填的传输模式**：`AUTO / DMA / IT / POLLING` 由用户声明，
+  库按 CubeMX 实际生成的 DMA 通道校验；`AUTO` 只在 DMA 与 IT 之间选，
+  **永不降级到轮询**；声明 DMA 而工程没有 DMA 配置时明确报错，不静默替换；
+  `GetModes()` 可读回实际生效方式；
+- **接收在注册时一次挂好**：IT 单字节或 DMA+IDLE，回调只做「写环形缓冲 +
+  重新挂起」，溢出/帧错误后自动重新挂起接收；
+- **发送走常驻缓冲环**：`Write()` 把数据拷入内部发送环再启动 DMA/IT，
+  返回后调用方缓冲可立即复用；`Poll()` 只做软件侧重试，**不做任何硬件轮询收发**；
+- **端口按名注册/查找**：最多 8 个端口，`name` 用于 `PortFind` 反查；
+- 全库无动态分配，无虚函数、无异常、无 RTTI。
 
-- **接收在 `Register()` 时就挂好 IT/DMA 通道**，回调里只做「写环形缓冲 + 重新挂起」；
-- **`XH_UART_v1_Poll()` 不做任何硬件收发**，只保留软件侧钩子；
-- **`AUTO` 只在 DMA 与 IT 之间选，永不降级到轮询**；想用轮询必须显式声明
-  `XH_UART_MODE_POLLING`，且只适用于裸机/极低速场景；
-- 用户要 DMA 但 CubeMX 没生成 DMA 配置时**直接报错，不静默替换**；
-- Init 后用 `XH_UART_v1_GetModes()` 可读回实际生效的方式，便于上板确认。
+## 依赖与集成
 
-**选择权在用户**：用中断还是 DMA 由 CubeMX 生成的 HAL 初始化代码决定
-（DMA 通道、NVIC、引脚都在那里配好），库只负责按声明去挂接对应的 HAL 接口。
+依赖：X-HiBer-OS（必须，先于本库 `add_subdirectory`）。
 
-## 快速开始
+```bash
+git submodule add https://github.com/HiBer2007/X-HiBer-UART.git submodules/X-HiBer-UART
+```
 
 ```cmake
-set(XH_UART_LIB_TYPE "STATIC" CACHE STRING "" FORCE)   # STATIC | OBJECT
-set(XH_HAL_VERSION "1" CACHE STRING "" FORCE)          # 1 现役 / 2 预留
 add_subdirectory(submodules/X-HiBer-OS)
 add_subdirectory(submodules/X-HiBer-UART)
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE xhiber_uart)
+target_link_libraries(app PRIVATE xhiber_uart)   # 别名 XH::uart
 ```
+
+宿主工程若提供 `stm32cubemx` 接口目标，本库自动 PRIVATE 继承其头文件路径
+与编译宏。
+
+### CMake 缓存变量
+
+| 变量 | 类型 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `XH_UART_LIB_TYPE` | STRING | `STATIC` | 库类型：`STATIC` 或 `OBJECT` |
+| `XH_HAL_VERSION` | STRING | `1` | HAL 后端版本：`1` = STM32Cube HAL（现役）；`2` = 预留 |
+| `XH_UART_USE_CCM` | BOOL | `OFF` | 预留：当前版本尚未接入 CCM，缓冲一律使用内部静态区 |
+
+非法取值会使 CMake 直接 `FATAL_ERROR`。编译标准 C23 / C++17。
+
+### 硬件前提（CubeMX 侧）
+
+- USART：引脚与波特率在 CubeMX 配置；走 DMA 需已生成对应 DMA 通道
+  （`hdmarx` / `hdmatx`），走 IT 需已使能 NVIC 中断；
+- 工程必须存在 `USARTx_IRQHandler` 调用 `HAL_UART_IRQHandler`（CubeMX 使能
+  NVIC 中断即生成）；
+- USB CDC：由 CubeMX 生成 USB Device CDC 类；`usbd_cdc_if.c` 的 USER CODE
+  区需插桩两处（见下文「USB CDC 集成」）。
+
+## 快速上手
+
+C++ 权威接口（`xh_uart.hpp`，`XH::UART::Core` / `XH::UART::Port`）：
+
+```cpp
+#include "xh_uart.hpp"
+
+static XH::UART::Port s_log;
+
+void App_Init(void)   /* RTOS 启动前、CubeMX 外设初始化之后 */
+{
+  (void)XH::UART::Core::Init();
+
+  XH_UART_PortCfg cfg = {
+      .kind     = XH_UART_KIND_USART,
+      .instance = &huart6,
+      .baud     = 115200,             /* 与 CubeMX 实配一致 */
+      .rx_size  = 1024,               /* 0 = 默认 512 */
+      .name     = "log",
+      .rx_mode  = XH_UART_MODE_AUTO,  /* 有 DMA 走 DMA，否则 IT */
+      .tx_mode  = XH_UART_MODE_AUTO,
+  };
+  (void)XH::UART::Port::Register(&cfg, &s_log);
+
+  (void)XH::UART::Core::Start();
+}
+
+void App_Log(const char *text, uint32_t len)
+{
+  (void)s_log.Write(text, len);       /* 非阻塞，写入常驻发送环 */
+  (void)s_log.Flush(100);             /* 可选：等发送环排空 */
+}
+
+void App_PumpTask(void)               /* 周期调用 */
+{
+  XH::UART::Core::Poll();             /* 重试被 HAL 忙拒的发送 */
+}
+```
+
+C 兼容层（`xh_uart.h`，`XH_UART_v1_*` 为上述类的浅封装）：
 
 ```c
 #include "xh_uart.h"
 
-void App_Init(void)   /* 必须在 RTOS 启动前、CubeMX 外设初始化之后 */
+static void *s_log;
+
+void App_Init(void)
 {
   (void)XH_UART_v1_Init();
 
-  /* 片上串口：AUTO = 有 DMA 走 DMA，否则走中断，绝不轮询 */
-  XH_UART_PortCfg uart = {
-      .kind = XH_UART_KIND_USART,
+  XH_UART_PortCfg cfg = {
+      .kind     = XH_UART_KIND_USART,
       .instance = &huart6,
-      .baud = 115200u,
-      .name = "log",
+      .baud     = 115200,
+      .name     = "log",
   };
-  void *log_port = nullptr;
-  (void)XH_UART_v1_Register(&uart, &log_port);
+  (void)XH_UART_v1_Register(&cfg, &s_log);
 
-  /* USB CDC：句柄由 usbd_cdc_if.c 侧以 void* 形式提供 */
-  XH_UART_PortCfg usb = {
-      .kind = XH_UART_KIND_USB_CDC_ST,
-      .instance = XH_UsbDeviceHandle(),
-      .name = "usb",
-  };
-  void *usb_port = nullptr;
-  (void)XH_UART_v1_Register(&usb, &usb_port);
+  XH_UART_TransferMode rx = XH_UART_MODE_AUTO, tx = XH_UART_MODE_AUTO;
+  (void)XH_UART_v1_GetModes(s_log, &rx, &tx);   /* 回填实际生效方式 */
+
+  (void)XH_UART_v1_Start();
+}
+
+void App_Run(void)
+{
+  (void)XH_UART_v1_Write(s_log, "hello\r\n", 7u, 0u);
+
+  uint8_t buf[64];
+  uint32_t n = XH_UART_v1_Read(s_log, buf, sizeof(buf), 0u);   /* 非阻塞读环 */
+
+  XH_UART_v1_Poll();
 }
 ```
 
-```c
-/* 线程里：发送不阻塞；接收从环形缓冲取 */
-(void)XH_UART_v1_Write(log_port, "hello\r\n", 7u, 0u);
+### USB CDC 集成
 
-uint8_t buf[64];
-const uint32_t n = XH_UART_v1_Read(log_port, buf, sizeof(buf), 0u);
+注册时 `kind = XH_UART_KIND_USB_CDC_ST`，`instance` 传 USB 设备句柄
+（CubeMX 全局 `&hUsbDeviceFS`）。另需在 `usbd_cdc_if.c` 的 USER CODE 区插桩：
+
+```c
+/* CDC_Receive_FS 内：收到主机数据 */
+XH_UART_v1_UsbCdcOnReceive(Buf, *Len);
+
+/* CDC_TransmitCplt_FS 内：IN 传输完成 */
+extern void XH_UART_v1_UsbCdcOnTxComplete(void);
+XH_UART_v1_UsbCdcOnTxComplete();
 ```
 
-## 中断/DMA 前提
+USB CDC 端口默认接收环 2048 字节（主机突发包远大于串口）；`baud` 为虚拟值，
+仅作记录。
 
-| 项 | 要求 |
+## 配置参考
+
+### `XH_UART_PortCfg`（端口配置）
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `kind` | `XH_UART_Kind` | `USART`（片上串口）/ `USB_CDC_ST`（ST USB Device CDC）现役；`USB_CDC_USBX`、`USB_CDC_XRUSB` 预留，注册返回 `XH_STATUS_NOT_SUPPORT` |
+| `instance` | `void *` | USART：`UART_HandleTypeDef*`；USB CDC：应用侧提供的设备句柄（如 `&hUsbDeviceFS`） |
+| `baud` | `uint32_t` | USART 实配波特率；非 0 时注册会按该值重新初始化 UART，应与 CubeMX 保持一致；USB CDC 为虚拟值仅记录 |
+| `rx_size` | `uint16_t` | 接收环形缓冲字节数；0 = 默认（USART 512、USB CDC 2048）；实际容量向上取整到 2 的幂，总量受内部 8192 字节接收区约束 |
+| `tx_size` | `uint16_t` | 预留字段：当前版本发送环固定 512 字节（总量 4096 字节） |
+| `use_ccm` | `bool` | 预留字段：当前版本缓冲一律使用内部静态区 |
+| `name` | `const char *` | 调试名，用于 `PortFind`；最长 23 字符；空时默认 `"uart"` |
+| `thread` | `XH_OS_ThreadCfg` | 预留字段：当前版本不创建内部泵线程，须调用方周期调用 `Poll()`（字段定义见 X-HiBer-OS `xh_os.h`） |
+| `rx_mode` | `XH_UART_TransferMode` | 接收方式，默认 `AUTO`；见下「模式声明语义」 |
+| `tx_mode` | `XH_UART_TransferMode` | 发送方式，默认 `AUTO`；见下「模式声明语义」 |
+
+### `XH_UART_Stats`（统计，按端口）
+
+| 字段 | 说明 |
 | --- | --- |
-| USART 中断 | 工程里必须有对应的 `USARTx_IRQHandler` 调用 `HAL_UART_IRQHandler`。RM_C 里 CubeMX **没有生成 `USART6_IRQHandler`**，已由应用补齐，缺了会落默认死循环 |
-| 中断优先级 | 必须高于 `configMAX_SYSCALL_INTERRUPT_PRIORITY`（本项目为 5，实测取 3），否则内核临界区会压住它导致溢出 |
-| DMA 接收 | 由 CubeMX 生成 DMA 通道即可；库检测到 `hdmarx` 就挂 `HAL_UARTEx_ReceiveToIdle_DMA` |
-| DMA 缓冲 | 必须在主 RAM（CCM 不可被 DMA 访问） |
+| `rx_bytes` | 已写入接收环的字节数 |
+| `tx_bytes` | 已接受的发送字节数 |
+| `rx_dropped` | 接收环满丢弃的字节数 |
+| `tx_dropped` | 发送环满（USART）或未枚举/重试耗尽（USB CDC）丢弃的字节数 |
+| `overrun_errors` | 预留：当前版本不更新，恒为 0 |
+| `framing_errors` | 预留：当前版本不更新，恒为 0 |
 
-## 状态
+## 行为与约束
 
-`0.1.0`。已验证：USART 接收（DMA+IDLE，回显 12/12 字节）、USART 发送（中断）、
-USB CDC 发送（COM10 实测有输出）。USB CDC 接收方向、发送改 DMA、大包压测待补齐。
+### 模式声明语义（声明-校验-回填）
+
+| 声明 | 解析结果 |
+| --- | --- |
+| `XH_UART_MODE_AUTO` | 有 `hdmarx`/`hdmatx` → DMA；否则 → IT。**永不降级到轮询** |
+| `XH_UART_MODE_DMA` | 要求 CubeMX 已生成对应 DMA 通道；缺失时注册返回 `XH_STATUS_NOT_SUPPORT`，明确报错不静默替换 |
+| `XH_UART_MODE_IT` | 要求 NVIC 中断已使能 |
+| `XH_UART_MODE_POLLING` | HAL1 后端接收与发送均直接拒绝（`XH_STATUS_NOT_SUPPORT`）：轮询接收在 RTOS 下必然丢数据，轮询发送阻塞调用线程 |
+
+注册成功后用 `GetModes()`（C++：`Port::Modes()`）读回实际生效的
+`rx_mode` / `tx_mode`。DMA 接收使用内部 256 字节主 RAM 缓冲 +
+`HAL_UARTEx_ReceiveToIdle_DMA`；IT 接收单字节 + `HAL_UART_Receive_IT`。
+
+### ISR 上下文规则
+
+- 接收回调（`HAL_UART_RxCpltCallback` / `HAL_UARTEx_RxEventCallback`）只做
+  「写环形缓冲 + 重新挂起」，不做任何等待；数据入口为 `XH_UART_v1_OnRxData()`。
+- `HAL_UART_ErrorCallback` 路径中，溢出/帧错误后 BSP 自动重新挂起接收，
+  防止接收通道永久停摆。
+- 发送完成回调（`HAL_UART_TxCpltCallback` → `XH_UART_v1_OnTxComplete()`）
+  推进常驻发送环，续发下一段。
+- `Read()` / `Write()` / `Poll()` 属于线程上下文接口；接收环形缓冲为 SPSC 无锁
+  环，ISR 写、线程读，无需加锁。
+- USB CDC 收发由 `usbd_cdc_if.c` 插桩点驱动（`UsbCdcOnReceive` /
+  `UsbCdcOnTxComplete`），同样只做写环/推进，不做等待。
+
+### 读写语义
+
+- `Read(data, len, timeout_ms)`：非阻塞读接收环，返回实际字节数；
+  当前版本 `timeout_ms` 不阻塞（保留参数兼容后续版本），无数据返回 0。
+- `Write(data, len, timeout_ms)`：USART 端口把数据拷入常驻发送环（512 字节）
+  并启动一次连续段 DMA/IT 传输，环满即丢并计 `tx_dropped`，返回实际接受
+  字节数；返回后调用方缓冲可立即复用。USB CDC 端口要求设备已 `CONFIGURED`
+  （未枚举完成时直接丢弃），按 ≤ 64 字节单包步进发送，每包忙时最多重试 5 次
+  （每次等 1 ms）；返回实际发出字节数。
+- `Flush(timeout_ms)`：轮询推进发送环直到排空；`timeout_ms` 支持
+  `XH_OS_WAIT_FOREVER`，超时返回 `XH_STATUS_TIMEOUT`。
+- `Poll()`：对 HAL 忙时未发出的发送环数据做重试；**不做任何硬件轮询收发**。
+  有 RTOS 时由周期线程调用，无 RTOS 时在主循环调用。
+
+### 容量上限（编译期常量）
+
+| 项 | 值 |
+| --- | --- |
+| 端口数 | 8 |
+| 内部接收缓冲区总量 | 8192 字节（各端口按 2 的幂瓜分） |
+| 内部发送环总量 | 4096 字节（每端口固定 512） |
+| USART 默认接收环 | 512 字节 |
+| USB CDC 默认接收环 | 2048 字节 |
+| DMA 接收落点缓冲 | 256 字节（主 RAM，DMA 可达） |
+| 端口名 | 23 字符 |
+
+### DMA 与内存放置
+
+DMA 只能访问主 RAM（CCM 不可达）。当前版本所有缓冲（含 DMA 落点）都在
+内部静态区、位于主 RAM，无需用户干预；`use_ccm` 字段保留给后续 CCM 加速，
+当前版本不生效。
+
+## 文档
+
+| 文档 | 内容 |
+| --- | --- |
+| [docs/quickstart.md](docs/quickstart.md) | 引入 → 注册端口 → 跑通收发，精简流程 |
+
+## 版本
+
+`0.1.0`（`XH_UART_v1_Version()`）。
 
 ## 许可
 
 LGPL-3.0，见 [LICENSE](LICENSE)。
-
-## USB CDC 实测
-
-| 场景 | 结果 |
-| --- | --- |
-| 512 字节突发回显 | **512 / 512（100%）** |
-| 1024 字节突发回显 | **1024 / 1024（100%）** |
-| 2048 字节突发回显 | 1536 / 2048（受 2048 B 接收环限制） |
-
-**关键实现要点**（三条都是实测踩出来的）：
-
-1. **发送前必须确认设备已 `CONFIGURED`**。ST 的 `USBD_CDC_TransmitPacket()` 先置
-   `TxState = 1`、再调用发送、且**忽略发送返回值**；未枚举完成时发送会让 `TxState`
-   永久停在 1，之后所有 `CDC_Transmit_FS` 都返回 `USBD_BUSY`，USB 发送永久死掉。
-2. **重试要等毫秒级**。一次 IN 传输要 ~1 ms 才完成，微秒级忙等等于没等——这是最初
-   突发只剩 25% 的真正原因。现在每次 `USBD_BUSY` 用 `XH_OS_Delay(1)` 等待。
-3. **按 ≤64 字节单包步进**。避免栈内多包链式续发，每包只需一次 IN 完成即可收尾。
-
-USB CDC 默认接收环 2048 B，USART 默认 512 B。
