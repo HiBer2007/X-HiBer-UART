@@ -237,6 +237,10 @@ DMA 只能访问主 RAM（CCM 不可达）。当前版本所有缓冲（含 DMA 
 | --- | --- |
 | [docs/quickstart.md](docs/quickstart.md) | 引入 → 注册端口 → 跑通收发，精简流程 |
 
+## 性能与资源开销
+
+链接期占用取自真实固件 Release 映像的逐库统计（`-Os`）：FLASH 2024 B / SRAM 13578 B，SRAM 主体为端口发送环 arena，容量由库宏配置。
+
 ## 版本
 
 `0.1.0`（`XH_UART_v1_Version()`）。
