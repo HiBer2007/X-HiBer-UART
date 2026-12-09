@@ -42,6 +42,26 @@ struct PortImpl {
 };
 
 PortImpl s_ports[kMaxPorts];
+
+/* 发送路径取证（可用 SWD 直接读，不依赖串口）：
+   记录每次真正交给 HAL 的缓冲偏移、长度与前几个字节，
+   用于区分「环里已经是脏数据」还是「环里数据正确、传输环节出错」。 */
+extern "C" {
+struct XhUartTxTrace
+{
+  volatile uint32_t pump_calls;    /* PumpTx 被调用次数 */
+  volatile uint32_t chunks_started;/* 成功启动的传输段数 */
+  volatile uint32_t start_failed;  /* HAL 拒绝启动次数 */
+  volatile uint32_t last_offset;   /* 最近一段在环内的偏移 */
+  volatile uint32_t last_len;      /* 最近一段长度 */
+  volatile uint32_t last_head[2];  /* 最近一段前 8 字节（原样拷贝） */
+  volatile uint32_t last_ok;       /* 最近一次启动是否成功 */
+  volatile uint32_t cplt_calls;    /* 完成回调次数 */
+  volatile uint32_t tail_now;      /* 当前 tail */
+  volatile uint32_t head_now;      /* 当前 head */
+};
+XhUartTxTrace g_xh_uart_tx_trace;
+}
 uint8_t s_rx_arena[kRxArenaBytes];
 uint16_t s_rx_arena_used;
 constexpr uint16_t kTxArenaBytes = 4096u; /* 8 端口 × 512B 发送环 */
@@ -97,9 +117,33 @@ void PumpTx(PortImpl *p)
   const uint32_t irq = XH_IrqSave();
   const XH_Status st = XH_UART_BSP_UsartStartTx(
       p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
+  /* 取证：把即将发送的段原样记下来（长度与前 8 字节） */
+  g_xh_uart_tx_trace.pump_calls++;
+  g_xh_uart_tx_trace.last_offset = p->tx_tail;
+  g_xh_uart_tx_trace.last_len = chunk;
+  {
+    const uint8_t *b = p->tx_mem + p->tx_tail;
+    uint32_t w0 = 0u;
+    uint32_t w1 = 0u;
+    for (uint32_t k = 0u; k < 4u; ++k) {
+      w0 |= (static_cast<uint32_t>(b[k]) << (8u * k));
+    }
+    for (uint32_t k = 4u; (k < 8u) && (k < chunk); ++k) {
+      w1 |= (static_cast<uint32_t>(b[k]) << (8u * (k - 4u)));
+    }
+    g_xh_uart_tx_trace.last_head[0] = w0;
+    g_xh_uart_tx_trace.last_head[1] = w1;
+  }
+  g_xh_uart_tx_trace.head_now = p->tx_head;
+  g_xh_uart_tx_trace.tail_now = p->tx_tail;
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
+    g_xh_uart_tx_trace.chunks_started++;
+    g_xh_uart_tx_trace.last_ok = 1u;
+  } else {
+    g_xh_uart_tx_trace.start_failed++;
+    g_xh_uart_tx_trace.last_ok = 0u;
   }
   XH_IrqRestore(irq);
   /* 失败（HAL 忙）就留在环里，下一次 Poll/Write 再试 */
@@ -422,6 +466,8 @@ void UartOnTxComplete(void *instance)
     p.tx_tail = (p.tx_tail + p.tx_chunk) % p.tx_cap;
     p.tx_busy = false;
     p.tx_chunk = 0u;
+    g_xh_uart_tx_trace.cplt_calls++;
+    g_xh_uart_tx_trace.tail_now = p.tx_tail;
     PumpTx(&p); /* 立刻续发下一段，不等下一次 Poll */
     return;
   }
