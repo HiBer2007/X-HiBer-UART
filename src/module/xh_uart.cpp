@@ -92,12 +92,16 @@ void PumpTx(PortImpl *p)
   if (chunk > 0xFFFFu) {
     chunk = 0xFFFFu;
   }
+  /* busy/chunk 必须与入队侧互斥：否则任务侧可能在本函数置 busy 前后插入数据，
+     造成「已置 busy 但 chunk 未更新」这类不一致，后续按陈旧长度发送。 */
+  const uint32_t irq = XH_IrqSave();
   const XH_Status st = XH_UART_BSP_UsartStartTx(
       p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
   }
+  XH_IrqRestore(irq);
   /* 失败（HAL 忙）就留在环里，下一次 Poll/Write 再试 */
 }
 
@@ -298,9 +302,13 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
     return sent;
   }
   {
-    /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲） */
+    /* USART：先塞进常驻发送环，再启动传输（异步通道不能直接引用调用者的缓冲）
+       入队必须与中断侧的尾部推进互斥：发送完成中断会读 head 并推进 tail，
+       若在任务上下文更新 head 时被中断打断，环的一致性就被破坏，
+       线上表现是「文本里混进垃圾字节」。 */
     const uint8_t *src = static_cast<const uint8_t *>(data);
     uint32_t accepted = 0u;
+    const uint32_t irq = XH_IrqSave();
     while (accepted < len) {
       const uint32_t free_bytes = TxFree(p);
       if (free_bytes == 0u) {
@@ -320,6 +328,7 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
       p->tx_head = (p->tx_head + n) % p->tx_cap;
       accepted += n;
     }
+    XH_IrqRestore(irq);
     PumpTx(p);
     if (accepted < len) {
       p->stats.tx_dropped += (len - accepted);
