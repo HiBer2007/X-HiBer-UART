@@ -45,7 +45,13 @@ PortImpl s_ports[kMaxPorts];
 
 /* 发送路径取证（可用 SWD 直接读，不依赖串口）：
    记录每次真正交给 HAL 的缓冲偏移、长度与前几个字节，
-   用于区分「环里已经是脏数据」还是「环里数据正确、传输环节出错」。 */
+   用于区分「环里已经是脏数据」还是「环里数据正确、传输环节出错」。
+   默认关闭（热路径零开销）：需要时用 -DXH_UART_TX_TRACE=1 打开。 */
+#ifndef XH_UART_TX_TRACE
+#define XH_UART_TX_TRACE 0
+#endif
+
+#if XH_UART_TX_TRACE
 extern "C" {
 struct XhUartTxTrace
 {
@@ -62,6 +68,9 @@ struct XhUartTxTrace
 };
 XhUartTxTrace g_xh_uart_tx_trace;
 }
+#else
+#define XH_UART_TRACE_STMT(stmt) ((void)0)
+#endif
 uint8_t s_rx_arena[kRxArenaBytes];
 uint16_t s_rx_arena_used;
 constexpr uint16_t kTxArenaBytes = 4096u; /* 8 端口 × 512B 发送环 */
@@ -118,6 +127,7 @@ void PumpTx(PortImpl *p)
   const XH_Status st = XH_UART_BSP_UsartStartTx(
       p->instance, p->tx_mem + p->tx_tail, static_cast<uint16_t>(chunk), p->tx_mode);
   /* 取证：把即将发送的段原样记下来（长度与前 8 字节） */
+#if XH_UART_TX_TRACE
   g_xh_uart_tx_trace.pump_calls++;
   g_xh_uart_tx_trace.last_offset = p->tx_tail;
   g_xh_uart_tx_trace.last_len = chunk;
@@ -136,14 +146,19 @@ void PumpTx(PortImpl *p)
   }
   g_xh_uart_tx_trace.head_now = p->tx_head;
   g_xh_uart_tx_trace.tail_now = p->tx_tail;
+#endif
   if (st == XH_STATUS_OK) {
     p->tx_busy = true;
     p->tx_chunk = chunk;
+#if XH_UART_TX_TRACE
     g_xh_uart_tx_trace.chunks_started++;
     g_xh_uart_tx_trace.last_ok = 1u;
+#endif
   } else {
+#if XH_UART_TX_TRACE
     g_xh_uart_tx_trace.start_failed++;
     g_xh_uart_tx_trace.last_ok = 0u;
+#endif
   }
   XH_IrqRestore(irq);
   /* 失败（HAL 忙）就留在环里，下一次 Poll/Write 再试 */
@@ -469,8 +484,10 @@ void UartOnTxComplete(void *instance)
     p.tx_tail = (p.tx_tail + p.tx_chunk) % p.tx_cap;
     p.tx_busy = false;
     p.tx_chunk = 0u;
+    #if XH_UART_TX_TRACE
     g_xh_uart_tx_trace.cplt_calls++;
     g_xh_uart_tx_trace.tail_now = p.tx_tail;
+#endif
     PumpTx(&p); /* 立刻续发下一段，不等下一次 Poll */
     return;
   }
