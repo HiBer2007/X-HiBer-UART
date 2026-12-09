@@ -367,7 +367,10 @@ uint32_t UartWrite(void *port, const void *data, uint32_t len, uint32_t timeout_
         n = room;
       }
       for (uint32_t i = 0u; i < n; ++i) {
-        p->tx_mem[p->tx_head] = src[accepted + i];
+        /* 下标必须逐字节前进：此前写成 tx_mem[p->tx_head]，每个字节都覆盖
+           同一格，导致一段里只剩最后一个字节有效，其余位置保留陈旧数据，
+           线上表现为「单字节正常、整段只剩零散字符」。 */
+        p->tx_mem[p->tx_head + i] = src[accepted + i];
       }
       p->tx_head = (p->tx_head + n) % p->tx_cap;
       accepted += n;
